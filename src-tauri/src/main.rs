@@ -22,12 +22,28 @@ fn free_port() -> u16 {
         .unwrap_or(5178)
 }
 
+/// Windows 会给出 `\\?\C:\...` 形式的路径，Node 不认识这种前缀，转成普通的 `C:\...`
+fn plain_path(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest.to_string());
+        }
+    }
+    p
+}
+
 fn start_server(app: &AppHandle) -> Result<(u16, Child), String> {
-    let res: PathBuf = app
-        .path()
-        .resource_dir()
-        .map_err(|e| e.to_string())?
-        .join("resources");
+    let res: PathBuf = plain_path(
+        app.path()
+            .resource_dir()
+            .map_err(|e| e.to_string())?
+            .join("resources"),
+    );
     let node = res.join(if cfg!(windows) { "node.exe" } else { "node" });
     let script = res.join("server").join("server.mjs");
     if !node.exists() || !script.exists() {
