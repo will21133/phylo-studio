@@ -1,0 +1,92 @@
+import type { Seq, SeqType } from './seqio.ts';
+import type { TreeStyle } from './style.ts';
+import type { DistModel, GapMode } from './distance.ts';
+
+export const APP_NAME = 'Phylo Studio';
+export const APP_VERSION = '0.1.0';
+export const SCHEMA_VERSION = 1;
+
+export interface Dataset {
+  sourceName: string;
+  format: string;
+  type: SeqType;
+  importedAt: string;
+  sequences: Seq[];
+  hash: string;
+}
+
+export interface Alignment {
+  method: 'mafft' | 'builtin' | 'input';
+  engineVersion?: string;
+  createdAt: string;
+  sequences: Seq[];
+  datasetHash: string;
+  hash: string;
+}
+
+export type BuildParams =
+  | {
+      method: 'iqtree';
+      model: string; // 'MFP' 表示自动选择
+      bootstrap: 'ufboot' | 'standard' | 'none';
+      replicates: number;
+      seed: number;
+    }
+  | {
+      method: 'nj';
+      model: DistModel;
+      gaps: GapMode;
+      replicates: number; // 0 表示不做自展
+      seed: number;
+    };
+
+export interface TreeRecord {
+  id: string;
+  name: string;
+  createdAt: string;
+  source: 'built' | 'imported';
+  params?: BuildParams;
+  newick: string;
+  supports: Record<string, number>;
+  alignmentHash?: string;
+  nTaxa: number;
+  nSites?: number;
+  sitesUsed?: number;
+  bestModel?: string;
+  logLikelihood?: number;
+  engineVersion?: string;
+  durationMs?: number;
+  warnings: string[];
+}
+
+export interface HistoryEntry {
+  at: string;
+  source: 'user' | 'ai';
+  text: string;
+}
+
+export interface Project {
+  schema: number;
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  rev: number;
+  dataset: Dataset | null;
+  alignment: Alignment | null;
+  trees: TreeRecord[];
+  activeTreeId: string | null;
+  style: TreeStyle;
+  undo: TreeStyle[];
+  redo: TreeStyle[];
+  history: HistoryEntry[];
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  updatedAt: string;
+  nSeq: number;
+  nTrees: number;
+  type?: SeqType;
+}

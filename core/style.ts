@@ -1,0 +1,215 @@
+import { UserError } from './util.ts';
+
+export type RootSpec = { mode: 'midpoint' } | { mode: 'outgroup'; taxa: string[] } | { mode: 'asis' };
+
+/**
+ * 树图的样式。注意：样式绑定在“物种名 / 一群物种”上，而不是绑定在画面位置上，
+ * 所以重新建树、加入新序列之后，样式能自动继承。
+ */
+export interface TreeStyle {
+  layout: 'rectangular' | 'circular';
+  branchLengths: 'scaled' | 'cladogram';
+  root: RootSpec;
+  ladderize: 'none' | 'up' | 'down';
+  flipped: string[];
+  collapsed: string[];
+  colors: Record<string, string>;
+  labels: Record<string, string>;
+  cladeLabels: Record<string, string>;
+  showSupport: boolean;
+  supportThreshold: number;
+  showBranchLengths: boolean;
+  showScale: boolean;
+  italic: boolean;
+  fontSize: number;
+  lineWidth: number;
+  width: number;
+  rowHeight: number;
+}
+
+export function defaultStyle(): TreeStyle {
+  return {
+    layout: 'rectangular',
+    branchLengths: 'scaled',
+    root: { mode: 'midpoint' },
+    ladderize: 'down',
+    flipped: [],
+    collapsed: [],
+    colors: {},
+    labels: {},
+    cladeLabels: {},
+    showSupport: true,
+    supportThreshold: 50,
+    showBranchLengths: false,
+    showScale: true,
+    italic: false,
+    fontSize: 13,
+    lineWidth: 1.5,
+    width: 520,
+    rowHeight: 22,
+  };
+}
+
+export type StyleCommand =
+  | { op: 'setOption'; key: OptionKey; value: unknown }
+  | { op: 'setColor'; key: string; color: string | null }
+  | { op: 'setLabel'; name: string; label: string | null }
+  | { op: 'setCladeLabel'; key: string; text: string | null }
+  | { op: 'setCollapsed'; key: string; value: boolean }
+  | { op: 'flip'; key: string }
+  | { op: 'setRoot'; root: RootSpec }
+  | { op: 'clearColors' }
+  | { op: 'reset' };
+
+export type OptionKey =
+  | 'layout'
+  | 'branchLengths'
+  | 'ladderize'
+  | 'showSupport'
+  | 'supportThreshold'
+  | 'showBranchLengths'
+  | 'showScale'
+  | 'italic'
+  | 'fontSize'
+  | 'lineWidth'
+  | 'width'
+  | 'rowHeight';
+
+const OPTION_RULES: Record<OptionKey, (v: unknown) => boolean> = {
+  layout: (v) => v === 'rectangular' || v === 'circular',
+  branchLengths: (v) => v === 'scaled' || v === 'cladogram',
+  ladderize: (v) => v === 'none' || v === 'up' || v === 'down',
+  showSupport: (v) => typeof v === 'boolean',
+  supportThreshold: (v) => typeof v === 'number' && v >= 0 && v <= 100,
+  showBranchLengths: (v) => typeof v === 'boolean',
+  showScale: (v) => typeof v === 'boolean',
+  italic: (v) => typeof v === 'boolean',
+  fontSize: (v) => typeof v === 'number' && v >= 6 && v <= 48,
+  lineWidth: (v) => typeof v === 'number' && v >= 0.25 && v <= 10,
+  width: (v) => typeof v === 'number' && v >= 100 && v <= 4000,
+  rowHeight: (v) => typeof v === 'number' && v >= 6 && v <= 80,
+};
+
+export const OPTION_KEYS = Object.keys(OPTION_RULES) as OptionKey[];
+
+const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const MAX_TEXT = 200;
+
+function checkText(s: unknown, what: string): string {
+  if (typeof s !== 'string') throw new UserError(`${what}必须是文字。`);
+  const t = s.replace(/[\r\n\t]/g, ' ').trim();
+  if (t.length > MAX_TEXT) throw new UserError(`${what}太长了（最多 ${MAX_TEXT} 个字符）。`);
+  return t;
+}
+
+/** 应用一条样式命令，返回新样式（不修改原对象）。所有输入都会校验。 */
+export function applyStyleCommand(style: TreeStyle, cmd: StyleCommand): TreeStyle {
+  const s: TreeStyle = JSON.parse(JSON.stringify(style));
+  if (!cmd || typeof cmd !== 'object') throw new UserError('无效的操作。');
+  switch (cmd.op) {
+    case 'setOption': {
+      const rule = OPTION_RULES[cmd.key as OptionKey];
+      if (!rule) throw new UserError(`不认识的设置项“${String(cmd.key)}”。`);
+      if (!rule(cmd.value)) throw new UserError(`设置项“${cmd.key}”的值不合法。`);
+      (s as any)[cmd.key] = cmd.value;
+      return s;
+    }
+    case 'setColor': {
+      checkKey(cmd.key);
+      if (cmd.color === null) delete s.colors[cmd.key];
+      else {
+        if (typeof cmd.color !== 'string' || !COLOR_RE.test(cmd.color)) {
+          throw new UserError('颜色格式应为 #RRGGBB，例如 #E4572E。');
+        }
+        s.colors[cmd.key] = cmd.color.toUpperCase();
+      }
+      return s;
+    }
+    case 'setLabel': {
+      checkKey(cmd.name);
+      if (cmd.label === null || checkText(cmd.label, '名称') === '' || cmd.label.trim() === cmd.name) {
+        delete s.labels[cmd.name];
+      } else s.labels[cmd.name] = checkText(cmd.label, '名称');
+      return s;
+    }
+    case 'setCladeLabel': {
+      checkKey(cmd.key);
+      if (cmd.text === null || checkText(cmd.text, '分组标签') === '') delete s.cladeLabels[cmd.key];
+      else s.cladeLabels[cmd.key] = checkText(cmd.text, '分组标签');
+      return s;
+    }
+    case 'setCollapsed': {
+      checkKey(cmd.key);
+      s.collapsed = s.collapsed.filter((k) => k !== cmd.key);
+      if (cmd.value) s.collapsed.push(cmd.key);
+      return s;
+    }
+    case 'flip': {
+      checkKey(cmd.key);
+      if (s.flipped.includes(cmd.key)) s.flipped = s.flipped.filter((k) => k !== cmd.key);
+      else s.flipped.push(cmd.key);
+      return s;
+    }
+    case 'setRoot': {
+      const r = cmd.root as RootSpec;
+      if (!r || (r.mode !== 'midpoint' && r.mode !== 'outgroup' && r.mode !== 'asis')) {
+        throw new UserError('定根方式不合法。');
+      }
+      if (r.mode === 'outgroup') {
+        if (!Array.isArray(r.taxa) || r.taxa.length === 0 || !r.taxa.every((x) => typeof x === 'string')) {
+          throw new UserError('请指定至少一个外类群物种。');
+        }
+        s.root = { mode: 'outgroup', taxa: [...new Set(r.taxa)] };
+      } else s.root = { mode: r.mode };
+      // 换根后分支的“旋转”含义会改变，清空旋转记录
+      s.flipped = [];
+      return s;
+    }
+    case 'clearColors':
+      s.colors = {};
+      return s;
+    case 'reset': {
+      const d = defaultStyle();
+      d.labels = s.labels; // 改过的名字通常要保留
+      return d;
+    }
+    default:
+      throw new UserError('不认识的操作。');
+  }
+}
+
+function checkKey(k: unknown) {
+  if (typeof k !== 'string' || k.length === 0 || k.length > 200_000) throw new UserError('没有选中有效的分支或物种。');
+}
+
+/** 读取用户保存的样式时做一次修复，保证旧版本或损坏的数据也能打开。 */
+export function sanitizeStyle(input: unknown): TreeStyle {
+  const d = defaultStyle();
+  if (!input || typeof input !== 'object') return d;
+  const x = input as Record<string, unknown>;
+  for (const k of OPTION_KEYS) if (k in x && OPTION_RULES[k](x[k])) (d as any)[k] = x[k];
+  const r = x.root as RootSpec | undefined;
+  if (r && (r.mode === 'midpoint' || r.mode === 'asis')) d.root = { mode: r.mode };
+  else if (r && r.mode === 'outgroup' && Array.isArray(r.taxa) && r.taxa.every((t) => typeof t === 'string') && r.taxa.length) {
+    d.root = { mode: 'outgroup', taxa: r.taxa };
+  }
+  const strArr = (v: unknown) => (Array.isArray(v) ? v.filter((s) => typeof s === 'string') : []);
+  const strMap = (v: unknown, valid?: (s: string) => boolean) => {
+    const out: Record<string, string> = {};
+    if (v && typeof v === 'object') {
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        if (typeof val === 'string' && (!valid || valid(val))) out[k] = val;
+      }
+    }
+    return out;
+  };
+  d.flipped = strArr(x.flipped);
+  d.collapsed = strArr(x.collapsed);
+  d.colors = strMap(x.colors, (c) => COLOR_RE.test(c));
+  d.labels = strMap(x.labels);
+  d.cladeLabels = strMap(x.cladeLabels);
+  return d;
+}
+
+/** 推荐配色（色盲友好，Okabe–Ito） */
+export const PALETTE = ['#E69F00', '#56B4E9', '#009E73', '#D55E00', '#0072B2', '#CC79A7', '#F0E442', '#000000'];

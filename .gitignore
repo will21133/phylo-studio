@@ -1,0 +1,7 @@
+node_modules/
+dist/
+engines/
+data/
+*.tmp
+.DS_Store
+target/

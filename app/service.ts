@@ -1,0 +1,530 @@
+import { UserError, hashString, newId } from '../core/util.ts';
+import { parseSequenceFile, toFasta, alignmentStats, type Seq } from '../core/seqio.ts';
+import { parseNewick, toNewick, leafNames, collectSplits } from '../core/tree.ts';
+import { defaultStyle, applyStyleCommand, type StyleCommand } from '../core/style.ts';
+import { renderTree, type RenderOptions, type RenderResult } from '../core/render.ts';
+import { methodsText } from '../core/methods.ts';
+import { exampleDataset } from '../core/simulate.ts';
+import type { NjOutput } from '../core/njbuild.ts';
+import { validateNjInput } from '../core/njbuild.ts';
+import type { Project, TreeRecord, BuildParams, HistoryEntry, Alignment } from '../core/model.ts';
+import { SCHEMA_VERSION } from '../core/model.ts';
+import { Store } from './store.ts';
+import { JobManager, workerRunner, type JobInfo } from './jobs.ts';
+import { runMafft, runIqtree, detectEngines, validateIqtreeParams } from './engines.ts';
+
+export type Actor = 'user' | 'ai';
+const MAX_HISTORY = 500;
+const MAX_UNDO = 100;
+const MAX_TREES = 50;
+
+function log(p: Project, source: Actor, text: string) {
+  const e: HistoryEntry = { at: new Date().toISOString(), source, text };
+  p.history.push(e);
+  if (p.history.length > MAX_HISTORY) p.history.splice(0, p.history.length - MAX_HISTORY);
+}
+
+function checkName(name: unknown, what = '名称'): string {
+  if (typeof name !== 'string') throw new UserError(`${what}不能为空。`);
+  const n = name.replace(/[\r\n\t]/g, ' ').trim();
+  if (!n) throw new UserError(`${what}不能为空。`);
+  if (n.length > 120) throw new UserError(`${what}太长了（最多 120 个字符）。`);
+  return n;
+}
+
+export class Service {
+  readonly store: Store;
+  readonly jobs = new JobManager();
+
+  constructor(store: Store) {
+    this.store = store;
+  }
+
+  // ---------- 项目 ----------
+
+  createProject(name: string, source: Actor = 'user'): Project {
+    const now = new Date().toISOString();
+    const p: Project = {
+      schema: SCHEMA_VERSION,
+      id: newId('p'),
+      name: checkName(name, '项目名称'),
+      createdAt: now,
+      updatedAt: now,
+      rev: 0,
+      dataset: null,
+      alignment: null,
+      trees: [],
+      activeTreeId: null,
+      style: defaultStyle(),
+      undo: [],
+      redo: [],
+      history: [],
+    };
+    log(p, source, `创建项目“${p.name}”`);
+    this.store.create(p);
+    return p;
+  }
+
+  renameProject(id: string, name: string, source: Actor = 'user'): Project {
+    const n = checkName(name, '项目名称');
+    return this.store.update(id, (p) => {
+      log(p, source, `项目改名为“${n}”`);
+      p.name = n;
+    }).project;
+  }
+
+  deleteProject(id: string): void {
+    const running = this.jobs.running(id);
+    if (running) this.jobs.cancel(running.id);
+    this.store.moveToTrash(id);
+  }
+
+  // ---------- 数据 ----------
+
+  importSequences(id: string, text: string, fileName: string, source: Actor = 'user') {
+    if (this.jobs.running(id)) throw new UserError('有任务正在运行，请等它完成或取消后再导入。');
+    const parsed = parseSequenceFile(text);
+    if (parsed.sequences.length < 2) {
+      throw new UserError('文件里只有 1 条序列。建树至少需要 3 条序列，请导入包含多条序列的文件。');
+    }
+    const src = checkName(fileName || '导入的序列', '文件名');
+    const now = new Date().toISOString();
+    const { project } = this.store.update(id, (p) => {
+      const seqText = parsed.sequences.map((s) => s.name + '\n' + s.seq).join('\n');
+      p.dataset = {
+        sourceName: src,
+        format: parsed.format,
+        type: parsed.type,
+        importedAt: now,
+        sequences: parsed.sequences,
+        hash: hashString(seqText),
+      };
+      if (parsed.aligned) {
+        p.alignment = {
+          method: 'input',
+          createdAt: now,
+          sequences: parsed.sequences.map((s) => ({ ...s })),
+          datasetHash: p.dataset.hash,
+          hash: hashString(seqText),
+        };
+      } else p.alignment = null;
+      log(p, source, `导入 ${parsed.sequences.length} 条${parsed.type === 'dna' ? 'DNA' : '蛋白质'}序列（${src}，${parsed.format} 格式）${parsed.aligned ? '，已是比对好的数据' : ''}`);
+    });
+    return { project, warnings: parsed.warnings, aligned: parsed.aligned, type: parsed.type, count: parsed.sequences.length };
+  }
+
+  loadExample(id: string, source: Actor = 'user') {
+    return this.importSequences(id, toFasta(exampleDataset()), '示例数据（模拟序列）', source);
+  }
+
+  removeSequences(id: string, names: string[], source: Actor = 'user'): Project {
+    if (!Array.isArray(names) || names.length === 0) throw new UserError('请先选择要删除的序列。');
+    if (this.jobs.running(id)) throw new UserError('有任务正在运行，请等它完成或取消后再修改数据。');
+    return this.store.update(id, (p) => {
+      if (!p.dataset) throw new UserError('还没有导入序列。');
+      const drop = new Set(names);
+      const keep = p.dataset.sequences.filter((s) => !drop.has(s.name));
+      const removed = p.dataset.sequences.length - keep.length;
+      if (removed === 0) throw new UserError('没有找到要删除的序列。');
+      if (keep.length < 2) throw new UserError('删除后剩下的序列太少了，至少要保留 2 条。');
+      p.dataset.sequences = keep;
+      p.dataset.hash = hashString(keep.map((s) => s.name + '\n' + s.seq).join('\n'));
+      if (p.alignment) {
+        const rows = p.alignment.sequences.filter((s) => !drop.has(s.name));
+        // 删除全是缺口的列
+        const L = rows[0]?.seq.length ?? 0;
+        const keepCol: boolean[] = [];
+        for (let j = 0; j < L; j++) keepCol.push(rows.some((r) => r.seq[j] !== '-'));
+        const trimmed = rows.map((r) => ({ name: r.name, seq: [...r.seq].filter((_, j) => keepCol[j]).join('') }));
+        p.alignment = {
+          ...p.alignment,
+          sequences: trimmed,
+          datasetHash: p.dataset.hash,
+          hash: hashString(trimmed.map((s) => s.name + '\n' + s.seq).join('\n')),
+        };
+      }
+      log(p, source, `删除了 ${removed} 条序列`);
+    }).project;
+  }
+
+  importTree(id: string, text: string, fileName: string, source: Actor = 'user'): Project {
+    let nwk = String(text ?? '').trim();
+    if (/^#nexus/i.test(nwk)) {
+      const m = /\btree\s+[^=]+=\s*(\[[^\]]*\]\s*)?([^;]+;)/i.exec(nwk);
+      if (!m) throw new UserError('NEXUS 文件里没有找到树（TREE 语句）。');
+      nwk = m[2];
+      // 处理 TRANSLATE 表
+      const tr = /\btranslate\b([\s\S]*?);/i.exec(text);
+      if (tr) {
+        const map = new Map<string, string>();
+        for (const part of tr[1].split(',')) {
+          const mm = /^\s*(\S+)\s+(.+?)\s*$/.exec(part);
+          if (mm) map.set(mm[1], mm[2].replace(/^'(.*)'$/, '$1'));
+        }
+        const t = parseNewick(nwk);
+        const st = [t];
+        while (st.length) {
+          const n = st.pop()!;
+          if (!n.children.length && n.name && map.has(n.name)) n.name = map.get(n.name);
+          st.push(...n.children);
+        }
+        nwk = toNewick(t);
+      }
+    }
+    const t = parseNewick(nwk);
+    const supports: Record<string, number> = {};
+    for (const [k, v] of collectSplits(t)) if (v !== undefined && v >= 0 && v <= 100) supports[k] = v <= 1 && v > 0 ? Math.round(v * 100) : Math.round(v);
+    const st = [t];
+    while (st.length) {
+      const n = st.pop()!;
+      delete n.label;
+      st.push(...n.children);
+    }
+    const name = checkName(fileName || '导入的树', '文件名');
+    return this.store.update(id, (p) => {
+      const rec: TreeRecord = {
+        id: newId('t'),
+        name: `导入：${name}`,
+        createdAt: new Date().toISOString(),
+        source: 'imported',
+        newick: toNewick(t),
+        supports,
+        nTaxa: leafNames(t).length,
+        warnings: [],
+      };
+      addTree(p, rec);
+      log(p, source, `导入树“${name}”（${rec.nTaxa} 个物种）`);
+    }).project;
+  }
+
+  // ---------- 比对 ----------
+
+  startAlign(id: string, method: 'mafft' | 'builtin', source: Actor = 'user'): JobInfo {
+    if (method !== 'mafft' && method !== 'builtin') throw new UserError('比对方法只能是 mafft 或 builtin。');
+    const p = this.store.read(id);
+    if (!p.dataset) throw new UserError('还没有导入序列。');
+    const ds = p.dataset;
+    if (ds.sequences.length < 2) throw new UserError('至少需要 2 条序列才能比对。');
+    const title = method === 'mafft' ? 'MAFFT 比对' : '内置比对';
+    return this.jobs.start<{ seqs: Seq[]; version: string | null }>(
+      id,
+      'align',
+      title,
+      (progress) => {
+        if (method === 'mafft') {
+          const r = runMafft(ds.sequences, ds.type, progress);
+          return { promise: r.promise.then((x) => ({ seqs: x.sequences, version: x.version })), cancel: r.handle.cancel };
+        }
+        const r = workerRunner<Seq[]>('align', { seqs: ds.sequences, type: ds.type }, progress);
+        return { promise: r.promise.then((seqs) => ({ seqs, version: null })), cancel: r.cancel };
+      },
+      (res) => {
+        this.store.update(id, (q) => {
+          if (!q.dataset || q.dataset.hash !== ds.hash) {
+            throw new UserError('比对期间数据被修改了，结果已丢弃。请重新比对。');
+          }
+          const aln: Alignment = {
+            method,
+            engineVersion: res.version ?? undefined,
+            createdAt: new Date().toISOString(),
+            sequences: res.seqs,
+            datasetHash: ds.hash,
+            hash: hashString(res.seqs.map((s) => s.name + '\n' + s.seq).join('\n')),
+          };
+          q.alignment = aln;
+          log(q, source, `完成${title}，比对长度 ${res.seqs[0]?.seq.length ?? 0}`);
+        });
+      },
+    );
+  }
+
+  // ---------- 建树 ----------
+
+  startBuild(id: string, params: BuildParams, source: Actor = 'user'): JobInfo {
+    const p = this.store.read(id);
+    if (!p.dataset) throw new UserError('还没有导入序列。');
+    if (!p.alignment) throw new UserError('序列还没有比对，请先完成“比对”这一步。');
+    const aln = p.alignment;
+    const type = p.dataset.type;
+    if (aln.sequences.length < 3) throw new UserError('建树至少需要 3 条序列。');
+    const names = aln.sequences.map((s) => s.name);
+    const rows = aln.sequences.map((s) => s.seq);
+    const nSites = rows[0].length;
+    const started = Date.now();
+    if (!params || (params.method !== 'iqtree' && params.method !== 'nj')) throw new UserError('建树方法只能是 iqtree 或 nj。');
+    const seed = Number.isInteger(params.seed) ? params.seed : Math.floor(Math.random() * 1e6);
+    const P = { ...params, seed } as BuildParams;
+
+    const save = (r: { newick: string; supports: Record<string, number>; warnings: string[]; sitesUsed?: number; bestModel?: string; logLikelihood?: number; engineVersion?: string | null }) => {
+      this.store.update(id, (q) => {
+        const n = q.trees.filter((t) => t.source === 'built').length + 1;
+        const label = P.method === 'iqtree' ? `最大似然树 #${n}` : `NJ 树 #${n}`;
+        const rec: TreeRecord = {
+          id: newId('t'),
+          name: label,
+          createdAt: new Date().toISOString(),
+          source: 'built',
+          params: P,
+          newick: r.newick,
+          supports: r.supports,
+          alignmentHash: aln.hash,
+          nTaxa: names.length,
+          nSites,
+          sitesUsed: r.sitesUsed,
+          bestModel: r.bestModel,
+          logLikelihood: r.logLikelihood,
+          engineVersion: r.engineVersion ?? undefined,
+          durationMs: Date.now() - started,
+          warnings: r.warnings,
+        };
+        addTree(q, rec);
+        log(q, source, `完成建树：${label}${r.bestModel ? `（模型 ${r.bestModel}）` : ''}`);
+      });
+    };
+
+    if (P.method === 'iqtree') {
+      validateIqtreeParams(P, names.length);
+      const title = 'IQ-TREE 最大似然建树';
+      return this.jobs.start(
+        id,
+        'build',
+        title,
+        (progress) => {
+          const r = runIqtree(aln.sequences, type, P, progress);
+          return { promise: r.promise, cancel: r.handle.cancel };
+        },
+        (r) => save({ ...r, engineVersion: r.version }),
+      );
+    }
+    const inp = { names, rows, type, model: P.model, gaps: P.gaps, bootstrap: P.replicates, seed };
+    validateNjInput(inp);
+    return this.jobs.start<NjOutput>(
+      id,
+      'build',
+      '邻接法（NJ）建树',
+      (progress) => workerRunner<NjOutput>('nj', inp, progress),
+      (r) => save(r),
+    );
+  }
+
+  setActiveTree(id: string, treeId: string): Project {
+    return this.store.update(id, (p) => {
+      if (!p.trees.some((t) => t.id === treeId)) throw new UserError('找不到这棵树。');
+      p.activeTreeId = treeId;
+    }).project;
+  }
+
+  renameTree(id: string, treeId: string, name: string, source: Actor = 'user'): Project {
+    const n = checkName(name, '树的名称');
+    return this.store.update(id, (p) => {
+      const t = p.trees.find((x) => x.id === treeId);
+      if (!t) throw new UserError('找不到这棵树。');
+      t.name = n;
+      log(p, source, `树改名为“${n}”`);
+    }).project;
+  }
+
+  deleteTree(id: string, treeId: string, source: Actor = 'user'): Project {
+    return this.store.update(id, (p) => {
+      const t = p.trees.find((x) => x.id === treeId);
+      if (!t) throw new UserError('找不到这棵树。');
+      p.trees = p.trees.filter((x) => x.id !== treeId);
+      if (p.activeTreeId === treeId) p.activeTreeId = p.trees.at(-1)?.id ?? null;
+      log(p, source, `删除了“${t.name}”`);
+    }).project;
+  }
+
+  // ---------- 树图样式 ----------
+
+  style(id: string, cmds: StyleCommand[], source: Actor = 'user', description?: string): Project {
+    if (!Array.isArray(cmds) || cmds.length === 0) throw new UserError('没有要执行的操作。');
+    if (cmds.length > 500) throw new UserError('一次的操作太多了。');
+    return this.store.update(id, (p) => {
+      let s = p.style;
+      for (const c of cmds) s = applyStyleCommand(s, c);
+      if (JSON.stringify(s) === JSON.stringify(p.style)) return;
+      p.undo.push(p.style);
+      if (p.undo.length > MAX_UNDO) p.undo.shift();
+      p.redo = [];
+      p.style = s;
+      log(p, source, description ?? describe(cmds));
+    }).project;
+  }
+
+  undo(id: string, source: Actor = 'user'): Project {
+    return this.store.update(id, (p) => {
+      const prev = p.undo.pop();
+      if (!prev) throw new UserError('没有可以撤销的操作。');
+      p.redo.push(p.style);
+      p.style = prev;
+      log(p, source, '撤销');
+    }).project;
+  }
+
+  redo(id: string, source: Actor = 'user'): Project {
+    return this.store.update(id, (p) => {
+      const next = p.redo.pop();
+      if (!next) throw new UserError('没有可以重做的操作。');
+      p.undo.push(p.style);
+      p.style = next;
+      log(p, source, '重做');
+    }).project;
+  }
+
+  // ---------- 输出 ----------
+
+  activeTree(p: Project, treeId?: string): TreeRecord {
+    const t = treeId ? p.trees.find((x) => x.id === treeId) : p.trees.find((x) => x.id === p.activeTreeId);
+    if (!t) throw new UserError(p.trees.length ? '找不到这棵树。' : '还没有树。请先建树或导入一棵树。');
+    return t;
+  }
+
+  render(id: string, opts: RenderOptions & { treeId?: string } = {}): { result: RenderResult; tree: TreeRecord; project: Project } {
+    const p = this.store.read(id);
+    const tree = this.activeTree(p, opts.treeId);
+    const result = renderTree(tree.newick, tree.supports, p.style, { ...opts, title: tree.name });
+    return { result, tree, project: p };
+  }
+
+  exportNewick(id: string, opts: { treeId?: string; displayNames?: boolean; supports?: boolean } = {}): string {
+    const p = this.store.read(id);
+    const tree = this.activeTree(p, opts.treeId);
+    const t = parseNewick(tree.newick);
+    const all = leafNames(t).sort();
+    if (opts.supports !== false && Object.keys(tree.supports).length) {
+      // 把支持度写回内部节点
+      const rec = (n: typeof t): Set<string> => {
+        if (!n.children.length) return new Set([n.name!]);
+        const s = new Set<string>();
+        for (const c of n.children) for (const x of rec(c)) s.add(x);
+        if (s.size > 1 && s.size < all.length - 1) {
+          const ref = all[0];
+          const key = s.has(ref) ? all.filter((x) => !s.has(x)).join('\n') : [...s].sort().join('\n');
+          const v = tree.supports[key];
+          if (v !== undefined) n.label = String(v);
+        }
+        return s;
+      };
+      rec(t);
+    }
+    if (opts.displayNames) {
+      const st = [t];
+      while (st.length) {
+        const n = st.pop()!;
+        if (!n.children.length && n.name && p.style.labels[n.name]) n.name = p.style.labels[n.name];
+        st.push(...n.children);
+      }
+    }
+    return toNewick(t) + '\n';
+  }
+
+  exportAlignment(id: string): string {
+    const p = this.store.read(id);
+    if (!p.alignment) throw new UserError('还没有比对结果。');
+    return toFasta(p.alignment.sequences);
+  }
+
+  methods(id: string, lang: 'zh' | 'en', treeId?: string) {
+    const p = this.store.read(id);
+    const tree = this.activeTree(p, treeId);
+    return methodsText(p, tree, lang === 'en' ? 'en' : 'zh');
+  }
+
+  /** 给界面和 AI 用的项目概览（不含大块序列数据） */
+  summary(id: string) {
+    const p = this.store.read(id);
+    const aln = p.alignment;
+    const stats = aln && p.dataset ? alignmentStats(aln.sequences, p.dataset.type) : null;
+    const job = this.jobs.running(id);
+    return {
+      id: p.id,
+      name: p.name,
+      rev: p.rev,
+      updatedAt: p.updatedAt,
+      dataset: p.dataset
+        ? {
+            sourceName: p.dataset.sourceName,
+            format: p.dataset.format,
+            type: p.dataset.type,
+            count: p.dataset.sequences.length,
+            minLength: Math.min(...p.dataset.sequences.map((s) => s.seq.replace(/-/g, '').length)),
+            maxLength: Math.max(...p.dataset.sequences.map((s) => s.seq.replace(/-/g, '').length)),
+            names: p.dataset.sequences.map((s) => s.name),
+          }
+        : null,
+      alignment: aln
+        ? {
+            method: aln.method,
+            engineVersion: aln.engineVersion,
+            stale: !!p.dataset && aln.datasetHash !== p.dataset.hash,
+            ...stats,
+          }
+        : null,
+      trees: p.trees.map((t) => ({
+        id: t.id,
+        name: t.name,
+        createdAt: t.createdAt,
+        source: t.source,
+        params: t.params,
+        nTaxa: t.nTaxa,
+        nSites: t.nSites,
+        bestModel: t.bestModel,
+        logLikelihood: t.logLikelihood,
+        engineVersion: t.engineVersion,
+        durationMs: t.durationMs,
+        warnings: t.warnings,
+        stale: !!t.alignmentHash && !!aln && t.alignmentHash !== aln.hash,
+        hasSupport: Object.keys(t.supports).length > 0,
+      })),
+      activeTreeId: p.activeTreeId,
+      style: p.style,
+      canUndo: p.undo.length > 0,
+      canRedo: p.redo.length > 0,
+      history: p.history.slice(-100).reverse(),
+      runningJob: job ?? null,
+    };
+  }
+
+  async engines() {
+    return detectEngines();
+  }
+}
+
+function addTree(p: Project, rec: TreeRecord) {
+  p.trees.push(rec);
+  if (p.trees.length > MAX_TREES) {
+    const removable = p.trees.findIndex((t) => t.id !== p.activeTreeId);
+    if (removable >= 0) p.trees.splice(removable, 1);
+  }
+  p.activeTreeId = rec.id;
+}
+
+function short(key: string): string {
+  const names = key.split('\n');
+  return names.length === 1 ? `“${names[0]}”` : `${names.length} 个物种的分支`;
+}
+
+function describe(cmds: StyleCommand[]): string {
+  if (cmds.length > 1) return `修改树图（${cmds.length} 项）`;
+  const c = cmds[0];
+  switch (c.op) {
+    case 'setColor':
+      return c.color ? `给${short(c.key)}上色` : `清除${short(c.key)}的颜色`;
+    case 'setLabel':
+      return c.label ? `把“${c.name}”显示为“${c.label}”` : `恢复“${c.name}”的原名`;
+    case 'setCladeLabel':
+      return c.text ? `给${short(c.key)}加标签“${c.text}”` : `去掉${short(c.key)}的标签`;
+    case 'setCollapsed':
+      return `${c.value ? '折叠' : '展开'}${short(c.key)}`;
+    case 'flip':
+      return `翻转${short(c.key)}`;
+    case 'setRoot':
+      return c.root.mode === 'outgroup' ? `以 ${c.root.taxa.length === 1 ? '“' + c.root.taxa[0] + '”' : c.root.taxa.length + ' 个物种'} 为外类群定根` : c.root.mode === 'midpoint' ? '改为中点定根' : '按原样显示根';
+    case 'setOption':
+      return `修改显示设置（${c.key}）`;
+    case 'clearColors':
+      return '清除所有颜色';
+    case 'reset':
+      return '恢复默认样式';
+  }
+}
