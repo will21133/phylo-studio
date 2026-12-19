@@ -1,10 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFileSync, existsSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, statSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { join, normalize, extname, sep, basename, dirname } from 'node:path';
 import { UserError } from '../core/util.ts';
-import { keyOfNode } from '../core/render.ts';
+import { keyOfNode, renderTree } from '../core/render.ts';
 import { APP_VERSION } from '../core/model.ts';
 import { Store, APP_ROOT } from './store.ts';
 import { Service } from './service.ts';
@@ -16,6 +17,9 @@ import { Service } from './service.ts';
  */
 
 const PORT = Number(process.env.PHYLO_PORT || 5178);
+const SELF = fileURLToPath(import.meta.url);
+/** 打包后服务端是 server.mjs，MCP 服务在同一目录的 mcp.mjs；开发时用源码 */
+const MCP_ENTRY = process.env.PHYLO_MCP_ENTRY || (SELF.endsWith('.mjs') ? join(dirname(SELF), 'mcp.mjs') : join(APP_ROOT, 'mcp', 'main.ts'));
 const HOST = '127.0.0.1';
 const MAX_BODY = 80 * 1024 * 1024;
 const DIST = join(APP_ROOT, 'dist');
@@ -137,15 +141,31 @@ export function makeServer(service: Service, port = PORT) {
       exportDir: exportDir(),
       desktop: process.env.PHYLO_DESKTOP === '1',
       engines: await service.engines(),
-      mcp: { command: process.execPath, args: [process.env.PHYLO_MCP_ENTRY || join(APP_ROOT, 'mcp', 'main.ts')], env: { PHYLO_DATA_DIR: service.store.root } },
+      mcp: { command: process.execPath, args: [MCP_ENTRY], env: { PHYLO_DATA_DIR: service.store.root } },
     })],
     ['POST', /^\/api\/save$/, (_m, b) => saveExport(String(b.name ?? ''), b.content, b.encoding === 'base64')],
     ['POST', /^\/api\/reveal$/, (_m, b) => reveal(String(b.path ?? ''))],
     ['POST', /^\/api\/open-data-folder$/, () => (openPath(service.store.root), { ok: true })],
+    ['POST', /^\/api\/selftest$/, (_m, b) => {
+      if (process.env.PHYLO_SELFTEST !== '1') throw new UserError('找不到这个接口。');
+      const line = JSON.stringify({ at: new Date().toISOString(), ...b });
+      console.log('[selftest] ' + line);
+      appendFileSync(join(service.store.root, 'selftest.log'), line + '\n');
+      return { ok: true };
+    }],
     ['GET', /^\/api\/trash$/, () => service.store.listTrash()],
     ['POST', /^\/api\/trash\/restore$/, (_m, b) => ({ id: service.store.restoreFromTrash(String(b.file ?? '')) })],
     ['POST', /^\/api\/projects-import$/, (_m, b) => service.summary(service.importProject(String(b.text ?? '')).id)],
     ['POST', /^\/api\/projects\/([^/]+)\/duplicate$/, (m) => service.summary(service.duplicateProject(m[1]).id)],
+    ['GET', /^\/api\/projects\/([^/]+)\/thumb$/, (m) => {
+      const p = service.store.read(m[1]);
+      const t = p.trees.find((x) => x.id === p.activeTreeId);
+      if (!t) return '';
+      const n = Math.max(2, t.nTaxa);
+      const rh = Math.max(3, Math.min(16, 200 / n));
+      const st = { ...p.style, layout: 'rectangular' as const, width: 220, rowHeight: rh, fontSize: Math.max(4, rh * 0.75), showSupport: false, showScale: false, showBranchLengths: false, cladeLabels: {} };
+      return renderTree(t.newick, {}, st).svg;
+    }],
     ['GET', /^\/api\/projects\/([^/]+)\/export\/project$/, (m) => service.exportProject(m[1])],
     ['POST', /^\/api\/projects\/([^/]+)\/trim$/, (m, b) => (service.trimAlignment(m[1], Number(b.maxGap)), { ok: true })],
     ['POST', /^\/api\/projects\/([^/]+)\/untrim$/, (m) => (service.restoreAlignment(m[1]), { ok: true })],

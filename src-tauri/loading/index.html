@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Phylo Studio</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; align-items: center; justify-content: center; font: 14px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; color: #3f3f46; background: #fafaf9; -webkit-user-select: none; user-select: none; }
+  .box { text-align: center; }
+  .spin { width: 18px; height: 18px; margin: 0 auto 14px; border: 2px solid #d6d3d1; border-top-color: #0f766e; border-radius: 50%; animation: s .8s linear infinite; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  .err { display: none; max-width: 460px; text-align: left; }
+  .err h3 { margin: 0 0 8px; font-size: 15px; color: #18181b; }
+  .err p { margin: 6px 0; line-height: 1.6; }
+  .err code { font-size: 12px; background: #f4f4f5; padding: 2px 5px; border-radius: 4px; -webkit-user-select: text; user-select: text; }
+</style>
+</head>
+<body>
+  <div class="box" id="loading"><div class="spin"></div>正在启动 Phylo Studio…</div>
+  <div class="err" id="err">
+    <h3>Phylo Studio 无法启动</h3>
+    <p id="msg"></p>
+    <p>请退出后重新打开。如果问题一直存在，请把日志文件发给开发者：<br /><code>~/Library/Logs/org.phylostudio.desktop/server.log</code></p>
+  </div>
+  <script>
+    window.__phyloError = function (m) {
+      document.getElementById('loading').style.display = 'none';
+      document.getElementById('err').style.display = 'block';
+      document.getElementById('msg').textContent = m;
+    };
+  </script>
+</body>
+</html>

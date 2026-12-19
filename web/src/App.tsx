@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, readFileText, safeFileName, setDesktopMode, type Info, type ProjectSummaryItem } from './api.ts';
 import {
   Button,
-  MenuList,
   Modal,
   useDialog,
   useToast,
@@ -11,13 +10,11 @@ import {
   useContextMenu,
   registerCommands,
   runCommand,
-  hasCommand,
-  useCommandsVersion,
   matchKey,
   isTyping,
-  isMac,
   formatTime,
   shortcut,
+  isMac,
   type MenuItem,
 } from './ui.tsx';
 import { Icon } from './icons.tsx';
@@ -125,11 +122,8 @@ export function App() {
     return () => window.removeEventListener('keydown', k);
   }, []);
 
-  const nativeMenu = !!info?.desktop && isMac;
-
   return (
     <div className="app">
-      {!nativeMenu && <MenuBar />}
       {route.page === 'home' ? (
         <StartPage info={info} />
       ) : (
@@ -162,99 +156,12 @@ export function App() {
   );
 }
 
-// ---------------- 菜单栏 ----------------
-
-function MenuBar() {
-  const [open, setOpen] = useState<number | null>(null);
-  useCommandsVersion();
-  const c = (label: string, cmd: string, sc?: string, extra: Partial<Exclude<MenuItem, 'sep'>> = {}): MenuItem => ({ label, shortcut: sc, disabled: !hasCommand(cmd), onClick: () => runCommand(cmd), ...extra });
-  const menus: { label: string; items: MenuItem[] }[] = [
-    {
-      label: '文件',
-      items: [
-        c('新建项目', 'newProject', 'mod+n'),
-        c('打开项目文件…', 'openProject', 'mod+o'),
-        c('打开示例项目', 'openExample'),
-        'sep',
-        c('导入序列…', 'import', 'mod+i'),
-        c('导入树…', 'importTree'),
-        'sep',
-        c('导出图片…', 'exportFigure', 'mod+e'),
-        c('导出树（Newick）', 'exportNewick'),
-        c('导出比对（FASTA）', 'exportAlignment'),
-        c('导出项目文件…', 'exportProject'),
-        'sep',
-        c('关闭项目', 'closeProject'),
-      ],
-    },
-    {
-      label: '编辑',
-      items: [c('撤销', 'undo', 'mod+z'), c('重做', 'redo', 'mod+shift+z'), 'sep', c('查找物种', 'find', 'mod+f'), c('删除所选序列', 'deleteSelected', 'backspace'), 'sep', c('设置…', 'settings', 'mod+,')],
-    },
-    {
-      label: '分析',
-      items: [c('多序列比对…', 'align', 'mod+shift+a'), c('修剪比对…', 'trim'), 'sep', c('建树…', 'build', 'mod+b'), c('距离矩阵', 'viewDistances'), c('比较两棵树', 'viewCompare'), 'sep', c('方法描述', 'viewMethods', 'mod+4')],
-    },
-    {
-      label: '视图',
-      items: [
-        c('序列', 'viewSequences', 'mod+1'),
-        c('比对', 'viewAlignment', 'mod+2'),
-        c('树', 'viewTree', 'mod+3'),
-        c('操作记录', 'viewHistory'),
-        'sep',
-        c('矩形布局', 'layoutRect'),
-        c('圆形布局', 'layoutCircular'),
-        'sep',
-        c('适合窗口', 'fit', 'mod+0'),
-        c('放大', 'zoomIn', 'mod+='),
-        c('缩小', 'zoomOut', 'mod+-'),
-        'sep',
-        c('显示/隐藏项目栏', 'toggleSidebar', 'mod+\\'),
-        c('显示/隐藏属性面板', 'toggleInspector'),
-      ],
-    },
-    { label: '帮助', items: [c('使用说明', 'help'), c('连接 AI（MCP）…', 'connectAI'), 'sep', c('关于 Phylo Studio', 'about')] },
-  ];
-  useEffect(() => {
-    if (open === null) return;
-    const close = () => setOpen(null);
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && close();
-    window.addEventListener('mousedown', close);
-    window.addEventListener('keydown', key);
-    window.addEventListener('blur', close);
-    return () => {
-      window.removeEventListener('mousedown', close);
-      window.removeEventListener('keydown', key);
-      window.removeEventListener('blur', close);
-    };
-  }, [open]);
-  return (
-    <div className="menubar" onMouseDown={(e) => e.stopPropagation()}>
-      <a className="menubar-brand" href="#/" onClick={() => setOpen(null)}>
-        <Icon name="logo" /> Phylo Studio
-      </a>
-      {menus.map((m, i) => (
-        <div key={m.label} className="menubar-item-wrap">
-          <button className={`menubar-item${open === i ? ' on' : ''}`} onMouseDown={() => setOpen(open === i ? null : i)} onMouseEnter={() => open !== null && setOpen(i)}>
-            {m.label}
-          </button>
-          {open === i && (
-            <div className="menubar-drop">
-              <MenuList items={m.items} onClose={() => setOpen(null)} />
-            </div>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 // ---------------- 开始页 ----------------
 
 function StartPage({ info }: { info: Info | null }) {
   const [items, setItems] = useState<ProjectSummaryItem[] | null>(null);
   const [q, setQ] = useState('');
+  const [dragging, setDragging] = useState(false);
   const toast = useToast();
   const dialog = useDialog();
   const save = useSaver();
@@ -281,120 +188,148 @@ function StartPage({ info }: { info: Info | null }) {
       label: '移到回收站',
       danger: true,
       onClick: async () => {
-        if (!(await dialog.ask({ title: '移到回收站', message: `“${p.name}”将移到回收站，可以在“设置”中恢复。`, danger: true, okText: '移到回收站' }))) return;
+        if (!(await dialog.ask({ title: '移到回收站？', message: `“${p.name}”`, danger: true, okText: '移到回收站' }))) return;
         await api.remove(p.id).then(load, toast.error);
       },
     },
   ];
-  const engines = info?.engines ?? [];
+  const dropFile = async (f: File) => {
+    try {
+      const text = await readFileText(f);
+      if (/phylo-studio-project/.test(text.slice(0, 200))) {
+        const p = await api.importProject(text);
+        go({ page: 'project', id: p.id, view: p.trees.length ? 'tree' : 'sequences' });
+        return;
+      }
+      const p = await api.create(f.name.replace(/\.[^.]+$/, '') || '未命名项目');
+      if (/^\s*\(/.test(text) || /begin\s+trees/i.test(text)) await api.importTree(p.id, text, f.name);
+      else await api.importSeqs(p.id, text, f.name);
+      go({ page: 'project', id: p.id, view: 'sequences' });
+    } catch (e) {
+      toast.error(e);
+      load();
+    }
+  };
   return (
-    <div className="start">
-      <div className="start-main">
-        <aside className="start-side">
-          <div className="start-brand">
-            <Icon name="logo" size={28} />
-            <div>
-              <div className="start-title">Phylo Studio</div>
-              <div className="muted small">版本 {info?.version ?? '—'}</div>
-            </div>
-          </div>
-          <div className="start-actions">
-            <button className="start-action" onClick={() => runCommand('newProject')}>
-              <Icon name="plus" /> 新建项目 <span className="kbd">{shortcut('mod+n')}</span>
-            </button>
-            <button className="start-action" onClick={() => runCommand('openProject')}>
-              <Icon name="folder" /> 打开项目文件… <span className="kbd">{shortcut('mod+o')}</span>
-            </button>
-            <button className="start-action" onClick={() => runCommand('openExample')}>
-              <Icon name="tree" /> 打开示例项目
-            </button>
-            <button className="start-action" onClick={() => runCommand('connectAI')}>
-              <Icon name="ai" /> 连接 AI（MCP）
-            </button>
-            <button className="start-action" onClick={() => runCommand('help')}>
-              <Icon name="help" /> 使用说明
-            </button>
-          </div>
-        </aside>
-        <section className="start-recent">
-          <div className="start-recent-head">
-            <span className="section-label">最近的项目</span>
+    <div
+      className="start"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          setDragging(true);
+        }
+      }}
+      onDragLeave={(e) => !(e.currentTarget as Node).contains(e.relatedTarget as Node) && setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        const f = e.dataTransfer.files?.[0];
+        if (f) dropFile(f);
+      }}
+    >
+      <header className="start-head">
+        <div className="brand">
+          <span className="brand-mark">
+            <Icon name="logo" size={16} />
+          </span>
+          Phylo Studio
+        </div>
+        <div className="start-buttons">
+          <button className="btn btn-primary" onClick={() => runCommand('newProject')}>
+            <Icon name="plus" size={15} /> 新建项目
+          </button>
+          <button className="btn" onClick={() => runCommand('openProject')}>
+            打开…
+          </button>
+          <button className="btn" onClick={() => runCommand('openExample')}>
+            示例
+          </button>
+        </div>
+        <span className="spacer" />
+        <button className="icon-btn" title="使用说明" aria-label="使用说明" onClick={() => runCommand('help')}>
+          <Icon name="help" />
+        </button>
+        <button className="icon-btn" title="设置" aria-label="设置" onClick={() => runCommand('settings')}>
+          <Icon name="settings" />
+        </button>
+      </header>
+      <main className="start-body">
+        <div className="section-head">
+          <h2>最近的项目</h2>
+          {items && items.length > 0 && (
             <div className="input-icon">
               <Icon name="search" size={14} />
-              <input className="input input-small" placeholder="搜索项目" value={q} onChange={(e) => setQ(e.target.value)} />
+              <input className="input" placeholder="搜索" value={q} onChange={(e) => setQ(e.target.value)} />
             </div>
-          </div>
-          {items === null ? null : items.length === 0 ? (
-            <div className="empty-block">
-              <p>还没有项目。</p>
-              <div className="row gap">
-                <Button kind="primary" icon="plus" onClick={() => runCommand('newProject')}>
-                  新建项目
-                </Button>
-                <Button onClick={() => runCommand('openExample')}>打开示例项目</Button>
-              </div>
-            </div>
-          ) : (
-            <table className="grid-table project-table">
-              <thead>
-                <tr>
-                  <th>名称</th>
-                  <th className="num">序列</th>
-                  <th className="num">树</th>
-                  <th>修改时间</th>
-                  <th style={{ width: 32 }} />
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((p) => (
-                  <tr key={p.id} tabIndex={0} onDoubleClick={() => open(p)} onKeyDown={(e) => e.key === 'Enter' && open(p)} onClick={() => open(p)} onContextMenu={(e) => ctx.open(e, menuFor(p))}>
-                    <td>
-                      <span className="row gap">
-                        <Icon name="file" />
-                        <span className="ellipsis">{p.name}</span>
-                      </span>
-                    </td>
-                    <td className="num">{p.nSeq ? `${p.nSeq}${p.type === 'protein' ? ' 蛋白' : ''}` : '—'}</td>
-                    <td className="num">{p.nTrees || '—'}</td>
-                    <td className="muted">{formatTime(p.updatedAt)}</td>
-                    <td>
-                      <button
-                        className="icon-btn"
-                        aria-label="更多操作"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                          ctx.open({ clientX: r.left, clientY: r.bottom + 2, preventDefault: () => {} }, menuFor(p));
-                        }}
-                      >
-                        <Icon name="more" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-                {shown.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="muted">
-                      没有匹配“{q}”的项目
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
           )}
-        </section>
-      </div>
+        </div>
+        {items === null ? null : items.length === 0 ? (
+          <div className="empty-line">无项目</div>
+        ) : (
+          <div className="proj-grid">
+            {shown.map((p) => (
+              <div key={p.id} className="proj-card" tabIndex={0} onClick={() => open(p)} onKeyDown={(e) => e.key === 'Enter' && open(p)} onContextMenu={(e) => ctx.open(e, menuFor(p))}>
+                <Thumb id={p.id} hasTree={p.nTrees > 0} updated={p.updatedAt} />
+                <div className="proj-info">
+                  <div className="proj-name" title={p.name}>
+                    {p.name}
+                  </div>
+                  <div className="proj-meta">
+                    {p.nSeq ? `${p.nSeq} 条序列` : '无序列'}{p.nTrees ? ` · ${p.nTrees} 棵树` : ''} · {formatTime(p.updatedAt)}
+                  </div>
+                </div>
+                <button
+                  className="icon-btn proj-more"
+                  aria-label="更多操作"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                    ctx.open({ clientX: r.right - 200, clientY: r.bottom + 4, preventDefault: () => {} }, menuFor(p));
+                  }}
+                >
+                  <Icon name="more" />
+                </button>
+              </div>
+            ))}
+            {shown.length === 0 && <div className="empty-line">无匹配项目</div>}
+          </div>
+        )}
+      </main>
       <footer className="statusbar">
-        <span>项目文件夹：{info?.dataDir ?? '—'}</span>
+        <span>{items ? `${items.length} 个项目` : ''}</span>
         <span className="spacer" />
-        {engines.map((e) => (
-          <span key={e.name} className={e.path ? '' : 'warn'} title={e.path ?? '未安装，将使用内置方法'}>
+        {info?.engines.map((e) => (
+          <span key={e.name} className={e.path ? '' : 'warn'}>
             {e.name === 'mafft' ? 'MAFFT' : 'IQ-TREE'} {e.path ? e.version : '未安装'}
           </span>
         ))}
       </footer>
+      {dragging && (
+        <div className="drop-overlay">
+          <div>
+            <Icon name="import" size={24} />
+            <div>导入到新项目</div>
+          </div>
+        </div>
+      )}
       {ctx.node}
       {dialog.node}
+    </div>
+  );
+}
+
+function Thumb({ id, hasTree, updated }: { id: string; hasTree: boolean; updated: string }) {
+  const [svg, setSvg] = useState('');
+  useEffect(() => {
+    if (!hasTree) return;
+    fetch(`/api/projects/${id}/thumb`)
+      .then((r) => (r.ok ? r.text() : ''))
+      .then(setSvg)
+      .catch(() => {});
+  }, [id, hasTree, updated]);
+  return (
+    <div className="proj-thumb">
+      {svg ? <div className="proj-thumb-svg" dangerouslySetInnerHTML={{ __html: svg }} /> : <span className="proj-thumb-empty" />}
     </div>
   );
 }
@@ -508,9 +443,7 @@ function ConnectAI({ info, onClose }: { info: Info | null; onClose: () => void }
         </>
       }
     >
-      <p className="dialog-msg">
-        把这段配置加入 AI 客户端的 MCP 设置（如 Claude 桌面版的 <span className="mono">claude_desktop_config.json</span>），重启客户端即可。AI 可以导入数据、比对、建树、编辑和导出树图，所有操作会实时显示在这里，并可撤销。
-      </p>
+      <p className="dialog-msg">将以下配置添加到 AI 客户端的 MCP 设置中。</p>
       <pre className="code">{config}</pre>
     </Modal>
   );
@@ -523,7 +456,7 @@ function About({ info, onClose }: { info: Info | null; onClose: () => void }) {
         <Icon name="logo" size={40} />
         <div className="start-title">Phylo Studio</div>
         <div className="muted">版本 {info?.version}</div>
-        <p className="small">开源分子进化分析软件，以 GPL-3.0 许可发布。</p>
+        <p className="small muted">GPL-3.0</p>
         <table className="kv small">
           <tbody>
             {info?.engines.map((e) => (
@@ -534,7 +467,6 @@ function About({ info, onClose }: { info: Info | null; onClose: () => void }) {
             ))}
           </tbody>
         </table>
-        <p className="muted small">比对由 MAFFT 完成，最大似然建树由 IQ-TREE 完成。发表时请按各软件要求引用。</p>
       </div>
     </Modal>
   );

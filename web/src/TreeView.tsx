@@ -10,7 +10,7 @@ type R = Rendered & { sig: string };
 const keyOf = (n: RenderNode) => (n.isLeaf && !n.collapsed ? 'leaf:' + n.name : 'clade:' + n.key);
 const styleKey = (n: RenderNode) => (n.isLeaf && !n.collapsed ? n.name! : n.key!);
 
-export function TreeView({ s, version, reload }: { s: Summary; version: number; reload: () => Promise<void> }) {
+export function TreeView({ s, version, reload, onCompare }: { s: Summary; version: number; reload: () => Promise<void>; onCompare: () => void }) {
   const toast = useToast();
   const dialog = useDialog();
   const ctx = useContextMenu();
@@ -164,12 +164,12 @@ export function TreeView({ s, version, reload }: { s: Summary; version: number; 
 
   const rename = async (n: RenderNode) => {
     if (!n.name) return;
-    const v = await dialog.ask({ title: '显示名称', message: `原始名称：${n.name}。只改变图上的显示，不改动数据。`, input: n.label, okText: '保存' });
+    const v = await dialog.ask({ title: '显示名称', message: n.label !== n.name ? `原名：${n.name}` : undefined, input: n.label, okText: '保存' });
     if (v !== null) run([{ op: 'setLabel', name: n.name, label: v }]);
   };
   const cladeLabel = async (n: RenderNode) => {
     const cur = s.style.cladeLabels[n.key!] ?? '';
-    const v = await dialog.ask({ title: '分组标签', message: '显示在分支右侧的括号标签，例如类群名称。留空表示删除。', input: cur, okText: '保存', allowEmpty: true });
+    const v = await dialog.ask({ title: '分组标签', input: cur, okText: '保存', allowEmpty: true });
     if (v !== null) run([{ op: 'setCladeLabel', key: n.key!, text: v.trim() || null }]);
   };
 
@@ -192,7 +192,7 @@ export function TreeView({ s, version, reload }: { s: Summary; version: number; 
     const taxa = [...new Set(nodes.flatMap((n) => r.leafOrder.slice(n.start, n.end + 1)))];
     const m = mrcaOf(nodes);
     if (nodes.length > 1 && m && m.end - m.start + 1 !== taxa.length) {
-      toast.error('所选物种在当前树中不构成一个完整的分支，不能作为外类群。可以先“选中它们所在的分支”。');
+      toast.error('所选物种不构成单系分支');
       return;
     }
     run([{ op: 'setRoot', root: { mode: 'outgroup', taxa } }]);
@@ -228,14 +228,13 @@ export function TreeView({ s, version, reload }: { s: Summary; version: number; 
     return (
       <div className="view-empty">
         <Icon name="tree" size={32} />
-        <div className="view-empty-title">还没有树</div>
+        <div className="view-empty-title">无树</div>
         <div className="row gap">
-          <Button kind="primary" onClick={() => runCommand('build')} disabled={!s.alignment || s.alignment.stale}>
+          <Button onClick={() => runCommand('build')} disabled={!s.alignment || s.alignment.stale}>
             建树…
           </Button>
-          <Button onClick={() => runCommand('importTree')}>导入树文件…</Button>
+          <Button onClick={() => runCommand('importTree')}>导入树…</Button>
         </div>
-        {(!s.alignment || s.alignment.stale) && <div className="muted small">建树前需要先完成多序列比对。</div>}
       </div>
     );
   }
@@ -249,17 +248,52 @@ export function TreeView({ s, version, reload }: { s: Summary; version: number; 
   return (
     <div className="tree-view">
       <div className="subbar">
-        <select className="input input-small" value={s.activeTreeId ?? ''} onChange={async (e) => {
-          await api.setActiveTree(s.id, e.target.value);
-          setSel([]);
-          await reload();
-        }} aria-label="选择树" style={{ maxWidth: 220 }}>
-          {[...s.trees].reverse().map((t) => (
-            <option key={t.id} value={t.id}>
+        <div className="tree-tabs" role="tablist">
+          {s.trees.map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              className={`tree-tab${t.id === s.activeTreeId ? ' on' : ''}`}
+              title={`${t.name}${t.stale ? '（基于旧比对）' : ''}`}
+              onClick={async () => {
+                if (t.id === s.activeTreeId) return;
+                await api.setActiveTree(s.id, t.id);
+                setSel([]);
+                await reload();
+              }}
+              onContextMenu={(e) =>
+                ctx.open(e, [
+                  {
+                    label: '重命名…',
+                    onClick: async () => {
+                      const n = await dialog.ask({ title: '重命名树', input: t.name, okText: '保存' });
+                      if (n) await api.renameTree(s.id, t.id, n).then(reload, toast.error);
+                    },
+                  },
+                  { label: '与其他树比较', disabled: s.trees.length < 2, onClick: onCompare },
+                  'sep',
+                  {
+                    label: '删除',
+                    danger: true,
+                    onClick: async () => {
+                      if (!(await dialog.ask({ title: '删除树', message: `删除“${t.name}”？此操作不能撤销。`, danger: true, okText: '删除' }))) return;
+                      await api.deleteTree(s.id, t.id).then(reload, toast.error);
+                    },
+                  },
+                ])
+              }
+            >
               {t.name}
-            </option>
+              {t.stale && <span className="tree-tab-warn" />}
+            </button>
           ))}
-        </select>
+          {s.trees.length > 1 && (
+            <button className="tree-tab tree-tab-action" onClick={onCompare} title="两棵树并排比较">
+              <Icon name="compare" size={14} /> 比较
+            </button>
+          )}
+        </div>
+        <span className="spacer" />
         <div className="seg">
           <button className={s.style.layout === 'rectangular' ? 'on' : ''} onClick={() => runCommand('layoutRect')} title="矩形布局">矩形</button>
           <button className={s.style.layout === 'circular' ? 'on' : ''} onClick={() => runCommand('layoutCircular')} title="圆形布局">圆形</button>
@@ -269,7 +303,6 @@ export function TreeView({ s, version, reload }: { s: Summary; version: number; 
           <button className="zoom-pct" onClick={() => runCommand('fit')} title="适合窗口">{Math.round(view.scale * 100)}%</button>
           <button onClick={() => zoomAt(1.25)} title="放大" aria-label="放大"><Icon name="plus" size={14} /></button>
         </div>
-        <span className="spacer" />
         <div className="input-icon search">
           <Icon name="search" size={14} />
           <input
@@ -297,8 +330,8 @@ export function TreeView({ s, version, reload }: { s: Summary; version: number; 
           {query && <span className="search-count">{matches.length ? `${matchIdx + 1}/${matches.length}` : '0'}</span>}
         </div>
         {query && matches.length > 0 && (
-          <Button small onClick={() => setSel(matches.map(keyOf))} title="选中所有匹配的物种，再统一上色或定根">
-            全部选中
+          <Button small onClick={() => setSel(matches.map(keyOf))}>
+            全选
           </Button>
         )}
         <button className={`icon-btn${showInsp ? ' on' : ''}`} onClick={() => setShowInsp(!showInsp)} title="显示/隐藏属性面板" aria-label="属性面板">
@@ -308,7 +341,7 @@ export function TreeView({ s, version, reload }: { s: Summary; version: number; 
       {r && (r.warnings.length > 0 || tree?.stale) && (
         <div className="view-banner warn">
           <Icon name="warn" size={14} />
-          <span>{[tree?.stale ? '比对在建树之后改过，这棵树基于旧数据。' : '', ...r.warnings].filter(Boolean).join(' ')}</span>
+          <span>{[tree?.stale ? '此树基于旧比对。' : '', ...r.warnings].filter(Boolean).join(' ')}</span>
         </div>
       )}
       <div className="tree-body">
@@ -522,7 +555,6 @@ function MultiPanel({ nodes, style, run, onMrca, onOutgroup, onClear }: { nodes:
           <Button small onClick={onMrca}>选中它们所在的分支</Button>
           <Button small onClick={onOutgroup}>设为外类群</Button>
         </div>
-        <div className="muted small">按住 {isMac ? '⌘' : 'Ctrl'} 或 Shift 点击可增减选择。</div>
       </div>
     </div>
   );
@@ -592,14 +624,14 @@ function DisplayPanel({ style, run, rootNote, tree }: { style: TreeStyle; run: (
         </Row>
       </Section>
       <Section title="根">
-        <Row label="方式">
+        <Row label="定根">
           <select className="input input-small" value={style.root.mode} onChange={(e) => e.target.value !== 'outgroup' && run([{ op: 'setRoot', root: { mode: e.target.value as 'midpoint' | 'asis' } }])}>
-            <option value="midpoint">中点定根</option>
-            <option value="asis">保持文件原样</option>
+            <option value="midpoint">中点</option>
+            <option value="asis">原样</option>
             {style.root.mode === 'outgroup' && <option value="outgroup">外类群</option>}
           </select>
         </Row>
-        <div className="muted small prop-note">{rootNote}。在树上右键物种或分支可设为外类群。</div>
+        {style.root.mode === 'outgroup' && <div className="muted small prop-note">{rootNote}</div>}
       </Section>
       <Section title="标注">
         <label className="check">
@@ -627,8 +659,8 @@ function DisplayPanel({ style, run, rootNote, tree }: { style: TreeStyle; run: (
         <Row label="行距"><Slider value={style.rowHeight} min={8} max={60} step={1} unit="px" onCommit={(v) => set('rowHeight', v)} /></Row>
       </Section>
       <div className="insp-actions">
-        <button className="link small" onClick={async () => (await dialog.ask({ title: '清除所有颜色', message: '清除树上所有颜色？可以撤销。', okText: '清除' })) && run([{ op: 'clearColors' }])}>清除所有颜色</button>
-        <button className="link small" onClick={async () => (await dialog.ask({ title: '恢复默认样式', message: '恢复默认的显示设置、颜色、定根和标签（保留改过的名称）？可以撤销。', okText: '恢复' })) && run([{ op: 'reset' }])}>恢复默认样式</button>
+        <button className="link small" onClick={async () => (await dialog.ask({ title: '清除所有颜色？', okText: '清除' })) && run([{ op: 'clearColors' }])}>清除所有颜色</button>
+        <button className="link small" onClick={async () => (await dialog.ask({ title: '恢复默认样式？', okText: '恢复' })) && run([{ op: 'reset' }])}>恢复默认样式</button>
       </div>
       {dialog.node}
     </>
@@ -696,8 +728,8 @@ function ExportDialog({ projectId, name, fontSize, onClose }: { projectId: strin
         <label>
           格式
           <select className="input" value={fmt} onChange={(e) => setFmt(e.target.value as 'svg' | 'png')}>
-            <option value="svg">SVG — 矢量图，可在 Illustrator / Inkscape / PowerPoint 中编辑</option>
-            <option value="png">PNG — 位图</option>
+            <option value="svg">SVG</option>
+            <option value="png">PNG</option>
           </select>
         </label>
         <label>
@@ -718,9 +750,9 @@ function ExportDialog({ projectId, name, fontSize, onClose }: { projectId: strin
           <label>
             分辨率
             <select className="input" value={dpi} onChange={(e) => setDpi(Number(e.target.value))}>
-              <option value={150}>150 dpi（屏幕）</option>
-              <option value={300}>300 dpi（印刷）</option>
-              <option value={600}>600 dpi（高精度）</option>
+              <option value={150}>150 dpi</option>
+              <option value={300}>300 dpi</option>
+              <option value={600}>600 dpi</option>
             </select>
           </label>
         )}
@@ -728,12 +760,11 @@ function ExportDialog({ projectId, name, fontSize, onClose }: { projectId: strin
       {size && (
         <table className="kv small" style={{ marginTop: 12 }}>
           <tbody>
-            <tr><th>成品尺寸</th><td>{mmW.toFixed(0)} × {mmH.toFixed(0)} mm{fmt === 'png' && `（${pxW} × ${pxH} 像素）`}</td></tr>
-            <tr><th>物种名字号</th><td className={pt < 6 ? 'warn' : ''}>约 {pt.toFixed(1)} pt{pt < 6 && '，小于期刊常见的 6 pt 下限'}</td></tr>
+            <tr><th>尺寸</th><td>{mmW.toFixed(0)} × {mmH.toFixed(0)} mm{fmt === 'png' && `（${pxW} × ${pxH} 像素）`}</td></tr>
+            <tr><th>字号</th><td className={pt < 6 ? 'warn' : ''}>约 {pt.toFixed(1)} pt{pt < 6 && '（< 6 pt）'}</td></tr>
           </tbody>
         </table>
       )}
-      {size && pt < 6 && <div className="form-hint warn">可以在右侧面板调大字号，或减小宽度、行距后再导出。</div>}
     </Modal>
   );
 }

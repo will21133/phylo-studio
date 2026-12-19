@@ -4,7 +4,6 @@ import {
   Button,
   Modal,
   Notice,
-  Splitter,
   useDialog,
   useToast,
   useSaver,
@@ -38,8 +37,6 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
   const [error, setError] = useState<string | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [version, setVersion] = useState(0);
-  const [sidebarW, setSidebarW] = usePref('sidebarW', 230);
-  const [showSidebar, setShowSidebar] = usePref('showSidebar', true);
   const [dlg, setDlg] = useState<null | 'align' | 'build' | 'trim'>(null);
   const [dragging, setDragging] = useState(false);
   const lastRev = useRef(-1);
@@ -124,7 +121,7 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
     if (!forceMode && s.dataset) {
       const c = await dialog.ask({
         title: '导入序列',
-        message: `项目中已有 ${s.dataset.count} 条序列。追加新序列，还是替换现有序列？已有的树都会保留。`,
+        message: `当前项目已有 ${s.dataset.count} 条序列。`,
         choices: [
           { value: 'replace', label: '替换' },
           { value: 'append', label: '追加', primary: true },
@@ -182,10 +179,13 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
       viewCompare: s.trees.length > 1 ? () => onView('compare') : undefined,
       viewMethods: () => onView('methods'),
       viewHistory: () => onView('history'),
-      toggleSidebar: () => setShowSidebar(!showSidebar),
+      rename: async () => {
+        const n = await dialog.ask({ title: '重命名项目', input: s.name, okText: '保存' });
+        if (n && n.trim() !== s.name) await api.rename(s.id, n).then(reload, toast.error);
+      },
       closeProject: () => (location.hash = '#/'),
     });
-  }, [s, busy, hasAln, activeTree, showSidebar, onView]);
+  }, [s, busy, hasAln, activeTree, onView]);
 
   if (error && !s) {
     return (
@@ -214,30 +214,22 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
         setDragging(false);
         const f = e.dataTransfer.files?.[0];
         if (f) {
-          if (busy) toast.error('有任务正在运行，请稍后再导入。');
+          if (busy) toast.error('任务运行中');
           else importFile(f);
         }
       }}
     >
-      <Toolbar s={s} busy={busy} onRename={async () => {
+      <Header s={s} view={view} onView={onView} busy={busy} onRename={async () => {
         const n = await dialog.ask({ title: '重命名项目', input: s.name, okText: '保存' });
         if (n && n.trim() !== s.name) await api.rename(s.id, n).then(reload, toast.error);
       }} />
       <div className="workspace-body">
-        {showSidebar && (
-          <>
-            <Navigator s={s} view={view} onView={onView} reload={reload} width={sidebarW} busy={busy} />
-            <Splitter value={sidebarW} onChange={setSidebarW} min={170} max={420} side="left" reset={230} />
-          </>
-        )}
         <main className="center">
           {view === 'sequences' && <SequencesView s={s} reload={reload} busy={busy} />}
-          {view === 'alignment' && <AlignmentPage s={s} version={version} busy={busy} />}
-          {view === 'distances' && <DistancesView s={s} />}
-          {view === 'tree' && <TreeView s={s} version={version} reload={reload} />}
-          {view === 'compare' && <CompareView s={s} />}
-          {view === 'methods' && <MethodsView s={s} />}
-          {view === 'history' && <HistoryView s={s} />}
+          {(view === 'alignment' || view === 'distances') && <AlignmentPage s={s} version={version} busy={busy} view={view} onView={onView} />}
+          {view === 'tree' && <TreeView s={s} version={version} reload={reload} onCompare={() => onView('compare')} />}
+          {view === 'compare' && <CompareView s={s} onBack={() => onView('tree')} />}
+          {(view === 'methods' || view === 'history') && <ResultsPage s={s} view={view} onView={onView} />}
         </main>
       </div>
       <StatusBar s={s} job={job} info={info} />
@@ -286,127 +278,94 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
   );
 }
 
-// ---------------- 工具栏 ----------------
+// ---------------- 顶部栏 ----------------
 
-function Toolbar({ s, busy, onRename }: { s: Summary; busy: boolean; onRename: () => void }) {
-  const tb = (icon: string, label: string, cmd: string, title: string, disabled = false) => (
-    <button className="tb-btn" disabled={disabled} title={title} onClick={() => runCommand(cmd)}>
-      <Icon name={icon} />
-      <span>{label}</span>
-    </button>
-  );
-  const hasAln = !!s.alignment && !s.alignment.stale;
-  return (
-    <div className="toolbar">
-      <button className="tb-title" onClick={onRename} title="重命名项目">
-        {s.name}
-      </button>
-      <div className="tb-sep" />
-      {tb('import', '导入', 'import', `导入序列或树（${shortcut('mod+i')}）`)}
-      {tb('align', '比对', 'align', `多序列比对（${shortcut('mod+shift+a')}）`, !s.dataset || busy)}
-      {tb('tree', '建树', 'build', hasAln ? `建树（${shortcut('mod+b')}）` : '需要先完成比对', !hasAln || busy)}
-      <div className="tb-sep" />
-      {tb('undo', '撤销', 'undo', `撤销树图修改（${shortcut('mod+z')}）`, !s.canUndo)}
-      {tb('redo', '重做', 'redo', `重做（${shortcut('mod+shift+z')}）`, !s.canRedo)}
-      <div className="tb-sep" />
-      {tb('export', '导出图片', 'exportFigure', `导出树图（${shortcut('mod+e')}）`, !s.trees.length)}
-      <span className="spacer" />
-    </div>
-  );
-}
-
-// ---------------- 项目导航 ----------------
-
-function Navigator({ s, view, onView, reload, width, busy }: { s: Summary; view: View; onView: (v: View) => void; reload: () => Promise<void>; width: number; busy: boolean }) {
+function Header({ s, view, onView, busy, onRename }: { s: Summary; view: View; onView: (v: View) => void; busy: boolean; onRename: () => void }) {
   const ctx = useContextMenu();
-  const dialog = useDialog();
-  const toast = useToast();
-  const save = useSaver();
-  const item = (v: View, icon: string, label: string, meta?: string, badge?: { text: string; kind: 'warn' | 'ok' }) => (
-    <button className={`nav-item${view === v ? ' on' : ''}`} onClick={() => onView(v)}>
-      <Icon name={icon} />
-      <span className="nav-label">{label}</span>
-      {badge && <span className={`nav-badge ${badge.kind}`}>{badge.text}</span>}
-      {meta && <span className="nav-meta">{meta}</span>}
-    </button>
-  );
-  const treeMenu = (t: TreeInfo): MenuItem[] => [
-    {
-      label: '打开',
-      onClick: async () => {
-        if (t.id !== s.activeTreeId) await api.setActiveTree(s.id, t.id);
-        await reload();
-        onView('tree');
-      },
-    },
-    {
-      label: '重命名…',
-      onClick: async () => {
-        const n = await dialog.ask({ title: '重命名树', input: t.name, okText: '保存' });
-        if (n) await api.renameTree(s.id, t.id, n).then(reload, toast.error);
-      },
-    },
-    { label: '与其他树比较', disabled: s.trees.length < 2, onClick: () => onView('compare') },
-    {
-      label: '导出 Newick',
-      onClick: async () => {
-        if (t.id !== s.activeTreeId) await api.setActiveTree(s.id, t.id);
-        save(`${safeFileName(t.name)}.nwk`, await api.newick(s.id, false)).catch(toast.error);
-        await reload();
-      },
-    },
-    'sep',
-    {
-      label: '删除',
-      danger: true,
-      onClick: async () => {
-        if (!(await dialog.ask({ title: '删除树', message: `删除“${t.name}”？此操作不能撤销。`, danger: true, okText: '删除' }))) return;
-        await api.deleteTree(s.id, t.id).then(reload, toast.error);
-      },
-    },
-  ];
   const a = s.alignment;
+  const hasAln = !!a && !a.stale;
+  const tab = view === 'sequences' ? 'seq' : view === 'alignment' || view === 'distances' ? 'aln' : view === 'tree' || view === 'compare' ? 'tree' : 'out';
+  const tabs: { k: string; label: string; v: View; meta?: string; state: 'done' | 'todo' | 'warn' }[] = [
+    { k: 'seq', label: '序列', v: 'sequences', meta: s.dataset ? String(s.dataset.count) : undefined, state: s.dataset ? 'done' : 'todo' },
+    { k: 'aln', label: '比对', v: 'alignment', meta: hasAln ? `${a!.length}` : a?.stale ? '!' : undefined, state: hasAln ? 'done' : a?.stale ? 'warn' : 'todo' },
+    { k: 'tree', label: '树', v: 'tree', meta: s.trees.length ? String(s.trees.length) : undefined, state: s.trees.length ? 'done' : 'todo' },
+    { k: 'out', label: '结果', v: 'methods', state: 'todo' },
+  ];
+  let primary: { label: string; icon: string; cmd: string; disabled?: boolean } | null = null;
+  if (tab === 'seq') primary = !s.dataset ? { label: '导入序列', icon: 'import', cmd: 'import' } : !hasAln ? { label: '比对', icon: 'align', cmd: 'align', disabled: busy } : { label: '建树', icon: 'tree', cmd: 'build', disabled: busy };
+  else if (tab === 'aln') primary = !s.dataset ? { label: '导入序列', icon: 'import', cmd: 'import' } : !hasAln ? { label: '开始比对', icon: 'align', cmd: 'align', disabled: busy } : { label: '建树', icon: 'tree', cmd: 'build', disabled: busy };
+  else if (tab === 'tree') primary = s.trees.length ? { label: '导出图片', icon: 'image', cmd: 'exportFigure' } : { label: '建树', icon: 'tree', cmd: 'build', disabled: !hasAln || busy };
+  else primary = { label: '导出项目文件', icon: 'export', cmd: 'exportProject' };
+  const more: MenuItem[] = [
+    { label: '导入序列…', shortcut: 'mod+i', onClick: () => runCommand('import') },
+    { label: '追加序列…', disabled: !s.dataset || busy, onClick: () => runCommand('append') },
+    { label: '导入树…', onClick: () => runCommand('importTree') },
+    'sep',
+    { label: '多序列比对…', shortcut: 'mod+shift+a', disabled: !s.dataset || busy, onClick: () => runCommand('align') },
+    { label: '修剪比对…', disabled: !hasAln || busy, onClick: () => runCommand('trim') },
+    { label: '建树…', shortcut: 'mod+b', disabled: !hasAln || busy, onClick: () => runCommand('build') },
+    { label: '距离矩阵', disabled: !hasAln, onClick: () => onView('distances') },
+    { label: '比较两棵树', disabled: s.trees.length < 2, onClick: () => onView('compare') },
+    'sep',
+    { label: '导出图片…', shortcut: 'mod+e', disabled: !s.trees.length, onClick: () => runCommand('exportFigure') },
+    { label: '导出树（Newick）', disabled: !s.trees.length, onClick: () => runCommand('exportNewick') },
+    { label: '导出比对（FASTA）', disabled: !s.alignment, onClick: () => runCommand('exportAlignment') },
+    { label: '导出项目文件…', onClick: () => runCommand('exportProject') },
+    'sep',
+    { label: '重命名项目…', onClick: onRename },
+    { label: '操作记录', onClick: () => onView('history') },
+    'sep',
+    { label: '设置…', onClick: () => runCommand('settings') },
+    { label: '连接 AI…', onClick: () => runCommand('connectAI') },
+    { label: '使用说明', onClick: () => runCommand('help') },
+  ];
   return (
-    <nav className="navigator" style={{ width }}>
-      <div className="nav-section">数据</div>
-      {item('sequences', 'seq', '序列', s.dataset ? String(s.dataset.count) : undefined)}
-      {item('alignment', 'align', '比对', a && !a.stale ? `${a.length}` : undefined, a?.stale ? { text: '需更新', kind: 'warn' } : a?.trim ? { text: '已修剪', kind: 'ok' } : undefined)}
-      {a && !a.stale && item('distances', 'grid', '距离矩阵')}
-      <div className="nav-section">
-        树<span className="nav-count">{s.trees.length || ''}</span>
+    <header className="ws-head">
+      <div className="ws-left">
+        <button className="icon-btn" title="所有项目" aria-label="所有项目" onClick={() => (location.hash = '#/')}>
+          <Icon name="back" />
+        </button>
+        <button className="ws-name" title="重命名项目" onClick={onRename}>
+          {s.name}
+        </button>
       </div>
-      {s.trees.length === 0 && (
-        <button className="nav-item nav-empty" disabled={!a || a.stale || busy} onClick={() => runCommand('build')}>
-          <Icon name="plus" />
-          <span className="nav-label">建树…</span>
+      <nav className="ws-tabs" aria-label="分析步骤">
+        {tabs.map((t, i) => (
+          <span key={t.k} className="ws-tab-wrap">
+            <button className={`ws-tab${tab === t.k ? ' on' : ''} ${t.state}`} onClick={() => onView(t.v)}>
+              {t.label}
+              {t.meta && <span className="ws-tab-meta">{t.meta}</span>}
+            </button>
+          </span>
+        ))}
+      </nav>
+      <div className="ws-right">
+        <button className="icon-btn" disabled={!s.canUndo} title={`撤销（${shortcut('mod+z')}）`} aria-label="撤销" onClick={() => runCommand('undo')}>
+          <Icon name="undo" />
         </button>
-      )}
-      {[...s.trees].reverse().map((t) => (
+        <button className="icon-btn" disabled={!s.canRedo} title={`重做（${shortcut('mod+shift+z')}）`} aria-label="重做" onClick={() => runCommand('redo')}>
+          <Icon name="redo" />
+        </button>
+        {primary && (
+          <button className="btn" disabled={primary.disabled} onClick={() => runCommand(primary!.cmd)}>
+            <Icon name={primary.icon} />
+            {primary.label}
+          </button>
+        )}
         <button
-          key={t.id}
-          className={`nav-item nav-tree${view === 'tree' && t.id === s.activeTreeId ? ' on' : ''}`}
-          title={`${t.name}\n${treeMethodLabel(t)}`}
-          onClick={async () => {
-            if (t.id !== s.activeTreeId) {
-              await api.setActiveTree(s.id, t.id);
-              await reload();
-            }
-            onView('tree');
+          className="icon-btn"
+          title="更多"
+          aria-label="更多"
+          onClick={(e) => {
+            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            ctx.open({ clientX: r.right - 240, clientY: r.bottom + 4, preventDefault: () => {} }, more);
           }}
-          onContextMenu={(e) => ctx.open(e, treeMenu(t))}
         >
-          <Icon name="tree" />
-          <span className="nav-label">{t.name}</span>
-          {t.stale && <span className="nav-badge warn" title="比对在建树后改过">旧</span>}
+          <Icon name="more" />
         </button>
-      ))}
-      {s.trees.length > 1 && item('compare', 'compare', '比较两棵树')}
-      <div className="nav-section">输出</div>
-      {item('methods', 'text', '方法描述')}
-      {item('history', 'history', '操作记录')}
+      </div>
       {ctx.node}
-      {dialog.node}
-    </nav>
+    </header>
   );
 }
 
@@ -512,7 +471,7 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
 
   const removeSelected = async () => {
     if (!sel.size || busy) return;
-    if (!(await dialog.ask({ title: '删除序列', message: `从项目中删除所选的 ${sel.size} 条序列？比对会同步更新，已有的树不变。`, danger: true, okText: '删除' }))) return;
+    if (!(await dialog.ask({ title: '删除序列', message: `删除 ${sel.size} 条序列？`, danger: true, okText: '删除' }))) return;
     try {
       await api.removeSeqs(s.id, [...sel]);
       setSel(new Set());
@@ -528,11 +487,11 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
   if (!s.dataset) {
     return (
       <div className="view-empty">
-        <Icon name="import" size={32} />
-        <div className="view-empty-title">导入序列</div>
-        <div className="muted">把文件拖到窗口中，或者</div>
+        <div className="dropbox">
+        <Icon name="import" size={28} />
+        <div className="muted">拖入序列文件</div>
         <div className="row gap">
-          <Button kind="primary" icon="import" onClick={() => runCommand('import')}>
+          <Button icon="import" onClick={() => runCommand('import')}>
             选择文件…
           </Button>
           <Button
@@ -541,10 +500,10 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
               await reload();
             }}
           >
-            载入示例数据
+            示例数据
           </Button>
         </div>
-        <div className="muted small">支持 FASTA、PHYLIP、NEXUS、MEGA (.meg)；也可以导入 Newick 树文件。</div>
+        </div>
       </div>
     );
   }
@@ -584,14 +543,6 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
           删除
         </Button>
       </div>
-      {!s.alignment && (
-        <div className="view-banner">
-          <span>序列还没有比对。</span>
-          <Button small kind="primary" icon="align" disabled={busy} onClick={() => runCommand('align')}>
-            比对…
-          </Button>
-        </div>
-      )}
       <div className="view-scroll">
         <table className="grid-table seq-table">
           <thead>
@@ -625,7 +576,7 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
                 >
                   <td className="num muted">{r.idx}</td>
                   <td className="name-cell">{r.name}</td>
-                  <td className={`num${short ? ' warn' : ''}`} title={short ? '不到最长序列的一半，可能是部分序列' : undefined}>
+                  <td className={`num${short ? ' warn' : ''}`} title={short ? '明显短于其他序列' : undefined}>
                     {r.len}
                   </td>
                   {s.dataset!.type === 'dna' && <td className="num">{r.gc === null ? '—' : r.gc.toFixed(1)}</td>}
@@ -637,7 +588,7 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
           </tbody>
         </table>
       </div>
-      <div className="view-foot muted small">{sel.size ? `已选 ${sel.size} 条 · ` : ''}单击选择，Shift 连续选择，{shortcut('mod+a').slice(0, -1)} 单击多选，右键更多操作</div>
+      {sel.size > 0 && <div className="view-foot">已选 {sel.size} 条</div>}
       {ctx.node}
       {dialog.node}
     </div>
@@ -646,13 +597,13 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
 
 // ---------------- 比对 ----------------
 
-function AlignmentPage({ s, version, busy }: { s: Summary; version: number; busy: boolean }) {
+function AlignmentPage({ s, version, busy, view, onView }: { s: Summary; version: number; busy: boolean; view: View; onView: (v: View) => void }) {
   const [dots, setDots] = usePref('alnDots', false);
   const a = s.alignment;
   if (!s.dataset) {
     return (
       <div className="view-empty">
-        <div className="view-empty-title">还没有序列</div>
+        <div className="view-empty-title">无序列</div>
         <Button kind="primary" icon="import" onClick={() => runCommand('import')}>
           导入序列…
         </Button>
@@ -663,24 +614,28 @@ function AlignmentPage({ s, version, busy }: { s: Summary; version: number; busy
     return (
       <div className="view-empty">
         <Icon name="align" size={32} />
-        <div className="view-empty-title">{a?.stale ? '序列改过了，需要重新比对' : '尚未比对'}</div>
-        <Button kind="primary" disabled={busy} onClick={() => runCommand('align')}>
-          多序列比对…
+        <div className="view-empty-title">{a?.stale ? '序列已更改' : '未比对'}</div>
+        <Button disabled={busy} onClick={() => runCommand('align')}>
+          比对…
         </Button>
       </div>
     );
   }
+  if (view === 'distances') return <DistancesView s={s} onBack={() => onView('alignment')} />;
   return (
     <div className="view">
       <div className="view-head">
-        <div className="view-title">比对</div>
+        <div className="seg">
+          <button className="on">比对</button>
+          <button onClick={() => onView('distances')}>距离矩阵</button>
+        </div>
         <div className="view-meta">
           {a.method === 'mafft' ? `MAFFT ${a.engineVersion ?? ''}${a.strategy && a.strategy !== 'auto' ? ` (${a.strategy === 'linsi' ? 'L-INS-i' : 'FFT-NS-2'})` : ''}` : a.method === 'builtin' ? '内置比对' : '导入的比对'} · {a.length} 列 · 变异位点 {a.variableSites} · 含缺口列 {a.gapColumns}
           {a.trim && ` · 已修剪 ${a.trim.removed} 列`}
         </div>
         <span className="spacer" />
-        <label className="check small" title="与第一条序列相同的位点显示为点">
-          <input type="checkbox" checked={dots} onChange={(e) => setDots(e.target.checked)} /> 相同位点显示为点
+        <label className="check small" title="与第一条序列相同的位点显示为“.”">
+          <input type="checkbox" checked={dots} onChange={(e) => setDots(e.target.checked)} /> 相同显示为 ·
         </label>
         <Button small icon="scissors" disabled={busy} onClick={() => runCommand('trim')}>
           修剪…
@@ -701,7 +656,7 @@ function AlignmentPage({ s, version, busy }: { s: Summary; version: number; busy
 
 // ---------------- 距离矩阵 ----------------
 
-function DistancesView({ s }: { s: Summary }) {
+function DistancesView({ s, onBack }: { s: Summary; onBack: () => void }) {
   const toast = useToast();
   const save = useSaver();
   const isProtein = s.dataset?.type === 'protein';
@@ -722,11 +677,14 @@ function DistancesView({ s }: { s: Summary }) {
         setErr(e.message);
       });
   }, [model, gaps, s.id, s.rev]);
-  if (!s.alignment || s.alignment.stale) return <div className="view-empty">需要先完成比对。</div>;
+  if (!s.alignment || s.alignment.stale) return <div className="view-empty">未比对</div>;
   return (
     <div className="view">
       <div className="view-head">
-        <div className="view-title">距离矩阵</div>
+        <div className="seg">
+          <button onClick={onBack}>比对</button>
+          <button className="on">距离矩阵</button>
+        </div>
         <select className="input input-small" value={model} onChange={(e) => setModel(e.target.value)} aria-label="距离模型">
           {!isProtein && <option value="k2p">Kimura 2-parameter</option>}
           {!isProtein && <option value="jc69">Jukes–Cantor</option>}
@@ -743,8 +701,8 @@ function DistancesView({ s }: { s: Summary }) {
         </Button>
       </div>
       {err && <div className="view-banner warn">{err}</div>}
-      {d?.failures ? <div className="view-banner warn">{d.failures} 对序列无法计算距离（显示为 NA），通常是差异过大或没有重叠位点。</div> : null}
-      {d?.tooLarge && <div className="view-empty">序列较多（{d.names.length} 条），请导出 CSV 查看。</div>}
+      {d?.failures ? <div className="view-banner warn">{d.failures} 对序列无法计算（NA）</div> : null}
+      {d?.tooLarge && <div className="view-empty">{d.names.length} 条序列，请导出 CSV 查看</div>}
       {d?.matrix && (
         <div className="view-scroll">
           <table className="grid-table dist">
@@ -779,9 +737,25 @@ function DistancesView({ s }: { s: Summary }) {
   );
 }
 
+// ---------------- 结果 ----------------
+
+function ResultsPage({ s, view, onView }: { s: Summary; view: View; onView: (v: View) => void }) {
+  const seg = (
+    <div className="seg">
+      <button className={view === 'methods' ? 'on' : ''} onClick={() => onView('methods')}>
+        方法与导出
+      </button>
+      <button className={view === 'history' ? 'on' : ''} onClick={() => onView('history')}>
+        操作记录
+      </button>
+    </div>
+  );
+  return view === 'history' ? <HistoryView s={s} seg={seg} /> : <MethodsView s={s} seg={seg} />;
+}
+
 // ---------------- 方法描述 ----------------
 
-function MethodsView({ s }: { s: Summary }) {
+function MethodsView({ s, seg }: { s: Summary; seg: React.ReactNode }) {
   const toast = useToast();
   const [lang, setLang] = usePref<'zh' | 'en'>('methodsLang', 'zh');
   const [m, setM] = useState<{ text: string; refs: string[] } | null>(null);
@@ -797,12 +771,44 @@ function MethodsView({ s }: { s: Summary }) {
       })
       .catch((e) => setErr(e.message));
   }, [s.id, lang, s.rev, tree?.id]);
-  if (!tree) return <div className="view-empty">建树后，这里会根据实际使用的软件、版本和参数生成论文“方法”部分的描述。</div>;
+  const save = useSaver();
+  const exportsList = (
+    <div className="export-list">
+      <div className="section-label">导出</div>
+      <button className="export-item" disabled={!tree} onClick={() => runCommand('exportFigure')}>
+        <Icon name="image" /> <span>树图</span> <span className="muted">SVG / PNG</span>
+      </button>
+      <button className="export-item" disabled={!tree} onClick={async () => save(`${safeFileName(s.name)}.nwk`, await api.newick(s.id, false)).catch(toast.error)}>
+        <Icon name="tree" /> <span>树文件</span> <span className="muted">Newick</span>
+      </button>
+      <button className="export-item" disabled={!tree} onClick={async () => save(`${safeFileName(s.name)}_显示名称.nwk`, await api.newick(s.id, true)).catch(toast.error)}>
+        <Icon name="tree" /> <span>树文件（显示名称）</span> <span className="muted">Newick</span>
+      </button>
+      <button className="export-item" disabled={!s.alignment} onClick={() => runCommand('exportAlignment')}>
+        <Icon name="align" /> <span>比对</span> <span className="muted">FASTA</span>
+      </button>
+      <button className="export-item" onClick={() => runCommand('exportProject')}>
+        <Icon name="file" /> <span>整个项目</span> <span className="muted">.phylo</span>
+      </button>
+    </div>
+  );
+  if (!tree)
+    return (
+      <div className="view">
+        <div className="view-head">{seg}</div>
+        <div className="results">
+          <div className="results-main">
+            <div className="empty-line">无树</div>
+          </div>
+          {exportsList}
+        </div>
+      </div>
+    );
   const full = m ? `${m.text}\n\n${lang === 'zh' ? '参考文献' : 'References'}\n${m.refs.map((r, i) => `${i + 1}. ${r}`).join('\n')}` : '';
   return (
     <div className="view">
       <div className="view-head">
-        <div className="view-title">方法描述</div>
+        {seg}
         <div className="view-meta">{tree.name}</div>
         <span className="spacer" />
         <div className="seg">
@@ -817,7 +823,8 @@ function MethodsView({ s }: { s: Summary }) {
           复制全部
         </Button>
       </div>
-      <div className="view-scroll doc">
+      <div className="results">
+      <div className="results-main doc">
         {err && <Notice kind="warn">{err}</Notice>}
         {m && (
           <>
@@ -832,9 +839,10 @@ function MethodsView({ s }: { s: Summary }) {
                 </ol>
               </>
             )}
-            <p className="muted small">根据实际使用的方法、软件版本和参数生成。投稿前请对照期刊要求核对。</p>
           </>
         )}
+      </div>
+      {exportsList}
       </div>
     </div>
   );
@@ -842,11 +850,11 @@ function MethodsView({ s }: { s: Summary }) {
 
 // ---------------- 操作记录 ----------------
 
-function HistoryView({ s }: { s: Summary }) {
+function HistoryView({ s, seg }: { s: Summary; seg: React.ReactNode }) {
   return (
     <div className="view">
       <div className="view-head">
-        <div className="view-title">操作记录</div>
+        {seg}
         <div className="view-meta">最近 {s.history.length} 条</div>
       </div>
       <div className="view-scroll">
@@ -875,13 +883,13 @@ function HistoryView({ s }: { s: Summary }) {
 
 // ---------------- 对话框：比对 / 建树 / 修剪 ----------------
 
-function Radio({ checked, onChange, disabled, title, desc }: { checked: boolean; onChange: () => void; disabled?: boolean; title: string; desc: string }) {
+function Radio({ checked, onChange, disabled, title, desc }: { checked: boolean; onChange: () => void; disabled?: boolean; title: string; desc?: string }) {
   return (
     <label className={`radio-row${checked ? ' on' : ''}${disabled ? ' disabled' : ''}`}>
       <input type="radio" checked={checked} disabled={disabled} onChange={onChange} />
       <div>
         <div>{title}</div>
-        <div className="muted small">{desc}</div>
+        {desc && <div className="muted small">{desc}</div>}
       </div>
     </label>
   );
@@ -917,21 +925,20 @@ function AlignDialog({ s, info, onClose, onJob }: { s: Summary; info: Info | nul
     >
       <div className="form-section">
         <div className="form-section-title">方法</div>
-        <Radio checked={method === 'mafft'} disabled={!hasMafft} onChange={() => setMethod('mafft')} title={`MAFFT${hasMafft ? '' : '（未安装）'}`} desc="推荐。广泛使用的多序列比对软件。" />
-        <Radio checked={method === 'builtin'} onChange={() => setMethod('builtin')} title="内置比对" desc="无需安装，适合几十条、数千碱基以内的小数据。" />
+        <Radio checked={method === 'mafft'} disabled={!hasMafft} onChange={() => setMethod('mafft')} title={`MAFFT ${info?.engines.find((e) => e.name === 'mafft')?.version ?? '（未安装）'}`} />
+        <Radio checked={method === 'builtin'} onChange={() => setMethod('builtin')} title="内置（中心星）" />
       </div>
       {method === 'mafft' && (
         <div className="form-section">
           <div className="form-section-title">策略</div>
           <select className="input" value={strategy} onChange={(e) => setStrategy(e.target.value as any)}>
-            <option value="auto">自动（--auto，按数据量选择）</option>
-            <option value="linsi">高精度 L-INS-i（适合 200 条以内）</option>
-            <option value="fftns2">快速 FFT-NS-2（适合大数据）</option>
+            <option value="auto">Auto</option>
+            <option value="linsi">L-INS-i（精确）</option>
+            <option value="fftns2">FFT-NS-2（快速）</option>
           </select>
-          {strategy === 'linsi' && n > 300 && <div className="form-hint warn">序列较多（{n} 条），L-INS-i 可能需要很长时间。</div>}
+          {strategy === 'linsi' && n > 300 && <div className="form-hint warn">{n} 条序列，L-INS-i 会很慢</div>}
         </div>
       )}
-      {s.alignment && !s.alignment.stale && <div className="form-hint">重新比对会替换现有的比对结果（包括修剪）。已建好的树会保留。</div>}
     </Modal>
   );
 }
@@ -978,7 +985,7 @@ function BuildDialog({ s, info, onClose, onJob }: { s: Summary; info: Info | nul
       footer={
         <>
           <span className="muted small foot-left">
-            {n} 条序列 · {s.alignment?.length} 列
+            {n} × {s.alignment?.length}
           </span>
           <Button onClick={onClose}>取消</Button>
           <Button kind="primary" onClick={start}>
@@ -989,8 +996,8 @@ function BuildDialog({ s, info, onClose, onJob }: { s: Summary; info: Info | nul
     >
       <div className="form-section">
         <div className="form-section-title">方法</div>
-        <Radio checked={method === 'iqtree'} disabled={!hasIq} onChange={() => setMethod('iqtree')} title={`最大似然法（IQ-TREE）${hasIq ? '' : '——未安装'}`} desc="推荐用于发表。自动选择替代模型并计算分支支持度。" />
-        <Radio checked={method === 'nj'} onChange={() => setMethod('nj')} title="邻接法（NJ）" desc="速度快，适合快速浏览或教学。" />
+        <Radio checked={method === 'iqtree'} disabled={!hasIq} onChange={() => setMethod('iqtree')} title={`最大似然（IQ-TREE${hasIq ? '' : '，未安装'}）`} />
+        <Radio checked={method === 'nj'} onChange={() => setMethod('nj')} title="邻接法（NJ）" />
       </div>
       {method === 'iqtree' ? (
         <div className="form-grid">
@@ -999,7 +1006,7 @@ function BuildDialog({ s, info, onClose, onJob }: { s: Summary; info: Info | nul
             <select className="input" value={custom ? 'custom' : iqModel} onChange={(e) => setIqModel(e.target.value === 'custom' ? '' : e.target.value)}>
               {presets.map((m) => (
                 <option key={m} value={m}>
-                  {m === 'MFP' ? '自动选择（ModelFinder）' : m}
+                  {m === 'MFP' ? 'ModelFinder（自动）' : m}
                 </option>
               ))}
               <option value="custom">其他…</option>
@@ -1007,11 +1014,11 @@ function BuildDialog({ s, info, onClose, onJob }: { s: Summary; info: Info | nul
             {custom && <input className="input" placeholder="例如 TN93+F+R4" value={iqModel} onChange={(e) => setIqModel(e.target.value)} />}
           </label>
           <label>
-            分支支持度
+            支持度
             <select className="input" value={boot} onChange={(e) => setBoot(e.target.value as any)}>
-              <option value="ufboot">超快自展 UFBoot</option>
-              <option value="standard">标准自展（较慢）</option>
-              <option value="none">不计算</option>
+              <option value="ufboot">UFBoot</option>
+              <option value="standard">Bootstrap</option>
+              <option value="none">无</option>
             </select>
           </label>
           {boot !== 'none' && (
@@ -1044,7 +1051,7 @@ function BuildDialog({ s, info, onClose, onJob }: { s: Summary; info: Info | nul
             </select>
           </label>
           <label>
-            自展次数（0 为不做）
+            Bootstrap 次数
             <input className="input" type="number" min={0} max={10000} value={njReps} onChange={(e) => setNjReps(Number(e.target.value))} />
           </label>
           <label>
@@ -1053,8 +1060,7 @@ function BuildDialog({ s, info, onClose, onJob }: { s: Summary; info: Info | nul
           </label>
         </div>
       )}
-      {method === 'iqtree' && boot !== 'none' && n < 4 && <div className="form-hint warn">少于 4 条序列，无法计算支持度，将自动跳过。</div>}
-      {method === 'iqtree' && n > 300 && <div className="form-hint">序列较多，可能需要较长时间。任务在后台运行，可以继续其他操作。</div>}
+      {method === 'iqtree' && boot !== 'none' && n < 4 && <div className="form-hint warn">少于 4 条序列，不计算支持度</div>}
     </Modal>
   );
 }
@@ -1098,14 +1104,13 @@ function TrimDialog({ s, onClose, reload }: { s: Summary; onClose: () => void; r
         </>
       }
     >
-      <p className="dialog-msg">删除缺口比例过高的列。原始比对会保留，可以随时恢复。修剪后需要重新建树。</p>
       <label className="row gap">
-        删除缺口比例超过
+        删除缺口比例 {'>'}
         <input className="input input-small" type="number" min={0} max={99} value={pct} onChange={(e) => setPct(Math.max(0, Math.min(99, Number(e.target.value) || 0)))} style={{ width: 70 }} />% 的列
       </label>
       {a.trim && (
         <div className="form-hint">
-          当前：已删除 {a.trim.removed} 列（阈值 {Math.round(a.trim.maxGap * 100)}%，原长 {a.trim.originalLength}）。
+          已删除 {a.trim.removed} / {a.trim.originalLength} 列
         </div>
       )}
     </Modal>

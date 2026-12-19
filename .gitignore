@@ -5,3 +5,5 @@ data/
 *.tmp
 .DS_Store
 target/
+build/
+src-tauri/target/

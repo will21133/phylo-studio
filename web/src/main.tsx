@@ -11,3 +11,5 @@ createRoot(document.getElementById('root')!).render(
     </ToastProvider>
   </StrictMode>,
 );
+
+if (new URLSearchParams(location.search).get('selftest') === '1') import('./selftest.ts').then((m) => m.runSelftest());

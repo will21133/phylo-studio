@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, type Rendered, type Summary } from './api.ts';
 import { Notice, useToast } from './ui.tsx';
+import { Icon } from './icons.tsx';
 import { treeMethodLabel } from './Workspace.tsx';
 
 type Cmp = Awaited<ReturnType<typeof api.compare>>;
 
 /** 两棵树并排对比，点击差异分组时两边同时高亮。 */
-export function CompareView({ s }: { s: Summary }) {
+export function CompareView({ s, onBack }: { s: Summary; onBack: () => void }) {
   const toast = useToast();
   const trees = [...s.trees].reverse();
   const [a, setA] = useState(s.activeTreeId ?? trees[0]?.id ?? '');
@@ -46,20 +47,23 @@ export function CompareView({ s }: { s: Summary }) {
   return (
     <div className="view">
       <div className="view-head">
+        <button className="btn btn-ghost btn-small" onClick={onBack}>
+          <Icon name="back" size={14} /> 返回
+        </button>
         <div className="view-title">比较两棵树</div>
         <span className="spacer" />
       </div>
       {cmp && (
         <div className={`view-banner ${cmp.same ? 'ok' : 'warn'}`}>
           {cmp.commonTaxa < 4
-            ? '两棵树共有的物种少于 4 个，无法比较。'
+            ? '共有物种少于 4 个'
             : cmp.same
-              ? `拓扑结构相同（比较了 ${cmp.commonTaxa} 个物种）。看起来不同只是画法、分支顺序或定根位置不同。`
-              : `拓扑结构不同：Robinson–Foulds 距离 ${cmp.rf}（最大 ${cmp.maxRf}，差异 ${Math.round((cmp.rf / Math.max(1, cmp.maxRf)) * 100)}%）。点击下方的分组，在两棵树中高亮。`}
-          {cmp && (cmp.onlyInA.length > 0 || cmp.onlyInB.length > 0) && ` 物种不完全相同，只比较了共有的 ${cmp.commonTaxa} 个。`}
+              ? `拓扑相同 · ${cmp.commonTaxa} 个物种`
+              : `拓扑不同 · RF = ${cmp.rf} / ${cmp.maxRf}`}
+          {cmp && (cmp.onlyInA.length > 0 || cmp.onlyInB.length > 0) && ` · 仅比较共有的 ${cmp.commonTaxa} 个物种`}
         </div>
       )}
-      {a === b && <div className="view-banner warn">请选择两棵不同的树。</div>}
+      {a === b && <div className="view-banner warn">请选择两棵不同的树</div>}
       <div className="cmp">
         <Pane trees={trees} value={a} onChange={setA} r={ra} hl={hl} />
         <Pane trees={trees} value={b} onChange={setB} r={rb} hl={hl} />
@@ -67,7 +71,7 @@ export function CompareView({ s }: { s: Summary }) {
       {cmp && !cmp.same && cmp.commonTaxa >= 4 && (
         <div className="cmp-diff">
           <div>
-            <div className="section-label">只在左边出现的分组（{cmp.cladesOnlyInA.length}）</div>
+            <div className="section-label">仅左侧（{cmp.cladesOnlyInA.length}）</div>
             {cmp.cladesOnlyInA.map((c, i) => (
               <button key={i} className={`diff-item${active === 'a' + i ? ' on' : ''}`} onClick={() => pick('a' + i, c)}>
                 {label(c)}
@@ -75,7 +79,7 @@ export function CompareView({ s }: { s: Summary }) {
             ))}
           </div>
           <div>
-            <div className="section-label">只在右边出现的分组（{cmp.cladesOnlyInB.length}）</div>
+            <div className="section-label">仅右侧（{cmp.cladesOnlyInB.length}）</div>
             {cmp.cladesOnlyInB.map((c, i) => (
               <button key={i} className={`diff-item${active === 'b' + i ? ' on' : ''}`} onClick={() => pick('b' + i, c)}>
                 {label(c)}
