@@ -15,7 +15,9 @@
     "test": "node --test \"tests/**/*.test.ts\"",
     "typecheck": "tsc --noEmit -p .",
     "bundle": "node scripts/bundle.mjs",
-    "desktop": "node scripts/bundle.mjs && tauri build --bundles app && bash scripts/make-dmg.sh"
+    "desktop": "node scripts/bundle.mjs && tauri build --bundles app && bash scripts/make-dmg.sh",
+    "engines:win": "powershell -ExecutionPolicy Bypass -File scripts/install-engines.ps1",
+    "desktop:win": "node scripts/bundle.mjs && tauri build --bundles nsis"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

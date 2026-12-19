@@ -1,0 +1,102 @@
+name: 桌面版构建
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            name: macOS
+          - os: windows-latest
+            name: Windows
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 安装分析引擎（macOS）
+        if: runner.os == 'macOS'
+        run: bash scripts/install-engines.sh
+
+      - name: 安装分析引擎（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/install-engines.ps1
+
+      - name: 类型检查
+        run: npm run typecheck
+
+      - name: 测试
+        run: npm test
+
+      - name: 打包资源
+        run: node scripts/bundle.mjs
+
+      - name: 构建（macOS）
+        if: runner.os == 'macOS'
+        run: |
+          npx tauri build --bundles app
+          bash scripts/make-dmg.sh
+
+      - name: 构建（Windows）
+        if: runner.os == 'Windows'
+        run: npx tauri build --bundles nsis
+
+      - name: 安装并自检（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Phylo Studio", "$env:ProgramFiles\Phylo Studio" -Filter 'phylo-studio.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw '安装后找不到 phylo-studio.exe' }
+          $data = Join-Path $env:RUNNER_TEMP 'selftest'
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $env:PHYLO_SELFTEST = '1'
+          $env:PHYLO_DATA_DIR = $data
+          $p = Start-Process -FilePath $exe.FullName -PassThru
+          $log = Join-Path $data 'selftest.log'
+          for ($i = 0; $i -lt 90; $i++) {
+            Start-Sleep -Seconds 2
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern '"step":"(done|tree-view)"' -Quiet)) { break }
+          }
+          if (Test-Path $log) { Get-Content $log } else { Write-Host '没有自检日志' }
+          Get-Content "$env:LOCALAPPDATA\org.phylostudio.desktop\logs\server.log" -ErrorAction SilentlyContinue
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if (-not ((Test-Path $log) -and (Select-String -Path $log -Pattern '"step":"start-page".*"ok":true' -Quiet))) { throw '自检失败：界面没有正常显示' }
+
+      - name: 上传安装包（macOS）
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Phylo-Studio-macOS
+          path: src-tauri/target/release/bundle/dmg/*.dmg
+
+      - name: 上传安装包（Windows）
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Phylo-Studio-Windows
+          path: src-tauri/target/release/bundle/nsis/*.exe

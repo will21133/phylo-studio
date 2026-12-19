@@ -7,11 +7,12 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, 'build', 'resources');
+// 注意：在哪个系统上运行，就打包哪个系统的 Node 和引擎
 rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, 'server'), { recursive: true });
 
 console.log('→ 构建界面');
-execSync('npx vite build', { cwd: root, stdio: 'inherit' });
+execSync('npx vite build', { cwd: root, stdio: 'inherit', shell: true });
 cpSync(join(root, 'dist'), join(out, 'dist'), { recursive: true });
 
 console.log('→ 打包服务端');
@@ -21,13 +22,18 @@ await build({ ...common, entryPoints: [join(root, 'app/worker.ts')], outfile: jo
 await build({ ...common, entryPoints: [join(root, 'mcp/main.ts')], outfile: join(out, 'server/mcp.mjs') });
 
 console.log('→ 复制 Node 运行时');
-copyFileSync(process.execPath, join(out, 'node'));
-chmodSync(join(out, 'node'), 0o755);
+const isWin = process.platform === 'win32';
+const nodeName = isWin ? 'node.exe' : 'node';
+copyFileSync(process.execPath, join(out, nodeName));
+if (!isWin) chmodSync(join(out, nodeName), 0o755);
 
 console.log('→ 复制分析引擎');
 const eng = join(root, 'engines');
-if (!existsSync(join(eng, 'iqtree3')) || !existsSync(join(eng, 'mafft'))) {
-  console.error('缺少分析引擎，请先运行：npm run engines');
+const haveEngines = isWin
+  ? existsSync(join(eng, 'iqtree3.exe')) && existsSync(join(eng, 'mafft-win'))
+  : existsSync(join(eng, 'iqtree3')) && existsSync(join(eng, 'mafft'));
+if (!haveEngines) {
+  console.error('缺少分析引擎，请先运行：npm run engines（Windows：npm run engines:win）');
   process.exit(1);
 }
 cpSync(eng, join(out, 'engines'), { recursive: true });

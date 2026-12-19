@@ -25,11 +25,17 @@ function isExec(p: string): boolean {
   }
 }
 
+const IS_WIN = process.platform === 'win32';
+
 function findOnPath(names: string[]): string | null {
-  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+  const exts = IS_WIN ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const dir of (process.env.PATH ?? process.env.Path ?? '').split(delimiter)) {
+    if (!dir) continue;
     for (const n of names) {
-      const p = join(dir, n);
-      if (dir && existsSync(p) && isExec(p)) return p;
+      for (const e of exts) {
+        const p = join(dir, n + e);
+        if (existsSync(p) && (IS_WIN || isExec(p))) return p;
+      }
     }
   }
   return null;
@@ -39,19 +45,45 @@ function enginesDir(): string {
   return process.env.PHYLO_ENGINES_DIR || join(APP_ROOT, 'engines');
 }
 
-export function locateMafft(): { bin: string; libexec?: string } | null {
+/** 一个可执行的外部工具：程序路径 + 固定前置参数 + 额外环境变量 */
+export interface Tool {
+  bin: string;
+  pre: string[];
+  env: Record<string, string>;
+}
+
+/** 合并环境变量（Windows 上 PATH 不区分大小写，要避免出现两个 PATH） */
+function mergeEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const [k, v] of Object.entries(extra)) {
+    if (IS_WIN) for (const key of Object.keys(env)) if (key.toLowerCase() === k.toLowerCase()) delete env[key];
+    env[k] = v;
+  }
+  return env;
+}
+
+export function locateMafft(): Tool | null {
   const dir = enginesDir();
+  if (IS_WIN) {
+    // 官方 Windows 整合包（mafft-win）：用自带的 bash 运行 mafft 脚本
+    const bash = join(dir, 'mafft-win', 'usr', 'bin', 'bash.exe');
+    if (existsSync(bash)) {
+      return { bin: bash, pre: ['/usr/bin/mafft'], env: { PATH: `/usr/bin/:${process.env.PATH ?? process.env.Path ?? ''}`, MAFFT_BINARIES: '/usr/lib/mafft' } };
+    }
+    const p = findOnPath(['mafft']);
+    return p ? { bin: p, pre: [], env: {} } : null;
+  }
   const bundled = join(dir, 'mafft', 'bin', 'mafft');
-  if (existsSync(bundled) && isExec(bundled)) return { bin: bundled, libexec: join(dir, 'mafft', 'libexec', 'mafft') };
+  if (existsSync(bundled) && isExec(bundled)) return { bin: bundled, pre: [], env: { MAFFT_BINARIES: join(dir, 'mafft', 'libexec', 'mafft') } };
   const p = findOnPath(['mafft']);
-  return p ? { bin: p } : null;
+  return p ? { bin: p, pre: [], env: {} } : null;
 }
 
 export function locateIqtree(): string | null {
   const dir = enginesDir();
   for (const n of ['iqtree3', 'iqtree2', 'iqtree']) {
-    const p = join(dir, n);
-    if (existsSync(p) && isExec(p)) return p;
+    const p = join(dir, IS_WIN ? n + '.exe' : n);
+    if (existsSync(p) && (IS_WIN || isExec(p))) return p;
   }
   return findOnPath(['iqtree3', 'iqtree2', 'iqtree']);
 }
@@ -60,7 +92,7 @@ function runCapture(bin: string, args: string[], env?: NodeJS.ProcessEnv, timeou
   return new Promise((resolve) => {
     let out = '';
     let done = false;
-    const child = spawn(bin, args, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, { env: mergeEnv((env ?? {}) as Record<string, string>), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     const t = setTimeout(() => {
       if (!done) child.kill('SIGKILL');
     }, timeoutMs);
@@ -88,7 +120,7 @@ export async function detectEngines(force = false): Promise<EngineInfo[]> {
   let mv: string | null = null;
   let iv: string | null = null;
   if (m) {
-    const o = await runCapture(m.bin, ['--version'], m.libexec ? { MAFFT_BINARIES: m.libexec } : {});
+    const o = await runCapture(m.bin, [...m.pre, '--version'], m.env);
     mv = /v?(\d+\.\d+)/.exec(o)?.[0] ?? null;
     if (mv && !mv.startsWith('v')) mv = 'v' + mv;
   }
@@ -123,7 +155,7 @@ interface Proc {
 }
 
 function runProc(bin: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, onLine?: (l: string) => void): Proc {
-  const child = spawn(bin, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(bin, args, { cwd, env: mergeEnv(env as Record<string, string>), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let stdout = '';
   let stderr = '';
   let buf = '';
@@ -168,7 +200,7 @@ export function runMafft(seqs: Seq[], type: SeqType, onProgress: Progress, strat
       onProgress(0.05, '正在用 MAFFT 比对');
       if (!MAFFT_STRATEGY_ARGS[strategy]) throw new UserError('不认识的比对策略。');
       const args = [...MAFFT_STRATEGY_ARGS[strategy], '--anysymbol', type === 'dna' ? '--nuc' : '--amino', '--thread', String(threads()), '--quiet', 'in.fa'];
-      proc = runProc(m.bin, args, dir, m.libexec ? { MAFFT_BINARIES: m.libexec, TMPDIR: dir } : { TMPDIR: dir });
+      proc = runProc(m.bin, [...m.pre, ...args], dir, { ...m.env, TMPDIR: dir, MAFFT_TMPDIR: dir });
       const { code, stdout, stderr } = await proc.promise;
       if (cancelled) throw new UserError('已取消。');
       if (code !== 0 || !stdout.trim()) {

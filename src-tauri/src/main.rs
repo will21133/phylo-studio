@@ -28,7 +28,7 @@ fn start_server(app: &AppHandle) -> Result<(u16, Child), String> {
         .resource_dir()
         .map_err(|e| e.to_string())?
         .join("resources");
-    let node = res.join("node");
+    let node = res.join(if cfg!(windows) { "node.exe" } else { "node" });
     let script = res.join("server").join("server.mjs");
     if !node.exists() || !script.exists() {
         return Err(format!("安装不完整，缺少文件：{}", res.display()));
@@ -38,7 +38,13 @@ fn start_server(app: &AppHandle) -> Result<(u16, Child), String> {
     let log = File::create(log_dir.join("server.log")).map_err(|e| e.to_string())?;
     let log2 = log.try_clone().map_err(|e| e.to_string())?;
     let port = free_port();
-    let child = Command::new(&node)
+    let mut cmd = Command::new(&node);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：不弹出控制台窗口
+    }
+    let child = cmd
         .arg(&script)
         .current_dir(&res)
         .env("PHYLO_PORT", port.to_string())
@@ -75,6 +81,7 @@ fn item(app: &AppHandle, id: &str, text: &str, accel: Option<&str>) -> tauri::Re
 
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let sep = || PredefinedMenuItem::separator(app);
+    #[cfg(target_os = "macos")]
     let app_menu = Submenu::with_items(
         app,
         "Phylo Studio",
@@ -110,7 +117,13 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &item(app, "exportAlignment", "导出比对（FASTA）", None)?,
             &item(app, "exportProject", "导出项目文件…", None)?,
             &sep()?,
+            #[cfg(not(target_os = "macos"))]
+            &item(app, "settings", "设置…", Some("CmdOrCtrl+,"))?,
+            #[cfg(not(target_os = "macos"))]
+            &sep()?,
             &PredefinedMenuItem::close_window(app, Some("关闭窗口"))?,
+            #[cfg(not(target_os = "macos"))]
+            &PredefinedMenuItem::quit(app, Some("退出"))?,
         ],
     )?;
     let edit = Submenu::with_items(
@@ -164,18 +177,35 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &sep()?,
             &item(app, "toggleSidebar", "显示/隐藏项目栏", Some("CmdOrCtrl+\\"))?,
             &item(app, "toggleInspector", "显示/隐藏属性面板", None)?,
+            #[cfg(target_os = "macos")]
             &sep()?,
+            #[cfg(target_os = "macos")]
             &PredefinedMenuItem::fullscreen(app, Some("进入全屏"))?,
         ],
     )?;
+    #[cfg(target_os = "macos")]
     let window = Submenu::with_items(
         app,
         "窗口",
         true,
         &[&PredefinedMenuItem::minimize(app, Some("最小化"))?, &PredefinedMenuItem::maximize(app, Some("缩放"))?],
     )?;
-    let help = Submenu::with_items(app, "帮助", true, &[&item(app, "help", "使用说明", None)?])?;
-    Menu::with_items(app, &[&app_menu, &file, &edit, &analysis, &view, &window, &help])
+    let help = Submenu::with_items(
+        app,
+        "帮助",
+        true,
+        &[
+            &item(app, "help", "使用说明", None)?,
+            #[cfg(not(target_os = "macos"))]
+            &item(app, "connectAI", "连接 AI（MCP）…", None)?,
+            #[cfg(not(target_os = "macos"))]
+            &item(app, "about", "关于 Phylo Studio", None)?,
+        ],
+    )?;
+    #[cfg(target_os = "macos")]
+    return Menu::with_items(app, &[&app_menu, &file, &edit, &analysis, &view, &window, &help]);
+    #[cfg(not(target_os = "macos"))]
+    return Menu::with_items(app, &[&file, &edit, &analysis, &view, &help]);
 }
 
 fn main() {

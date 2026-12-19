@@ -8,15 +8,21 @@
 - 输出：SVG / PNG（期刊单双栏尺寸、150–600 dpi，提示印刷字号）、Newick、FASTA、距离矩阵 CSV、中英文方法描述与参考文献
 - 本地运行，数据不离开本机
 
-## 下载安装（macOS）
+## 下载安装
 
-打开 `Phylo Studio_0.1.0_aarch64.dmg`，把 Phylo Studio 拖进“应用程序”。安装包已经包含 MAFFT、IQ-TREE 和运行环境，不需要另外安装任何东西。
+安装包已包含 MAFFT、IQ-TREE 和运行环境，不需要另外安装任何东西。
 
-当前安装包没有经过 Apple 公证。第一次打开时如果提示“无法验证开发者”，请在“应用程序”中右键点击 Phylo Studio，选择“打开”。
+**macOS（Apple 芯片）**：打开 `Phylo Studio 0.1.0.dmg`，把 Phylo Studio 拖进“应用程序”。安装包未经 Apple 公证，第一次打开时请在“应用程序”中右键点击 Phylo Studio，选择“打开”。
 
-- 项目保存在 `~/Documents/Phylo Studio`，删除的项目进入其中的 `trash` 文件夹，可在“设置”中恢复
-- 导出的文件保存到“下载”文件夹
-- 运行日志：`~/Library/Logs/org.phylostudio.desktop/server.log`
+**Windows 10 / 11（64 位）**：运行 `Phylo Studio_0.1.0_x64-setup.exe`，安装到当前用户目录，不需要管理员权限。安装包未做代码签名，如果出现 SmartScreen 提示，点“更多信息 → 仍要运行”。系统缺少 WebView2 时安装程序会自动下载。
+
+| | macOS | Windows |
+|---|---|---|
+| 项目 | `~/Documents/Phylo Studio` | `文档\Phylo Studio` |
+| 导出文件 | “下载”文件夹 | “下载”文件夹 |
+| 日志 | `~/Library/Logs/org.phylostudio.desktop/server.log` | `%LOCALAPPDATA%\org.phylostudio.desktop\logs\server.log` |
+
+删除的项目进入项目文件夹下的 `trash`，可在“设置”中恢复。
 
 ## 使用
 
@@ -67,11 +73,18 @@ npm run engines   # 下载 IQ-TREE、编译 MAFFT 到 engines/
 npm run app       # 构建界面并在浏览器中打开
 ```
 
-打包桌面应用（需要 Rust 和 Xcode 命令行工具）：
+打包桌面应用（需要 Rust；macOS 还需要 Xcode 命令行工具）：
 
 ```bash
-npm run desktop   # 生成 src-tauri/target/release/bundle/ 下的 .app 和 .dmg
+npm run desktop       # macOS：生成 .app 和 .dmg
 ```
+
+```powershell
+npm run engines:win   # Windows：下载 IQ-TREE 和 MAFFT Windows 版
+npm run desktop:win   # Windows：生成 NSIS 安装程序
+```
+
+推送到 GitHub 后，`.github/workflows/desktop.yml` 会在 macOS 和 Windows 上自动测试、打包，并在 Windows 上静默安装后做一次自检，安装包在 Actions 页面下载。
 
 开发：
 
