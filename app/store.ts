@@ -69,9 +69,24 @@ export class Store {
   read(id: string): Project {
     const f = this.file(id);
     if (!existsSync(f)) throw new UserError('找不到这个项目，可能已经被删除。');
+    let raw = '';
+    for (let attempt = 0; ; attempt++) {
+      try {
+        raw = readFileSync(f, 'utf8');
+        break;
+      } catch (e: any) {
+        // Windows：文件正在被替换时可能短暂无法读取
+        if (attempt < 20 && ['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+          continue;
+        }
+        if (e.code === 'ENOENT') throw new UserError('找不到这个项目，可能已经被删除。');
+        throw e;
+      }
+    }
     let p: Project;
     try {
-      p = JSON.parse(readFileSync(f, 'utf8'));
+      p = JSON.parse(raw);
     } catch {
       throw new UserError('项目文件已损坏，无法打开。');
     }
@@ -142,14 +157,27 @@ export class Store {
   private writeAtomic(id: string, p: Project): void {
     const f = this.file(id);
     const tmp = f + '.' + process.pid + '.tmp';
-    writeFileSync(tmp, JSON.stringify(p));
-    const fd = openSync(tmp, 'r');
+    // 用可写句柄写入并刷盘（Windows 不允许对只读句柄 fsync）
+    const fd = openSync(tmp, 'w');
     try {
+      writeFileSync(fd, JSON.stringify(p));
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
-    renameSync(tmp, f);
+    // Windows 上目标文件可能被其他进程（如杀毒软件）短暂占用，稍等重试
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(tmp, f);
+        return;
+      } catch (e: any) {
+        if (attempt >= 20 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) {
+          rmSync(tmp, { force: true });
+          throw e;
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      }
+    }
   }
 
   private withLock<T>(id: string, fn: () => T): T {
