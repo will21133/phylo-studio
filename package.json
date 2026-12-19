@@ -6,12 +6,14 @@
   "license": "GPL-3.0-or-later",
   "description": "开源、现代、可接 AI 的分子进化分析软件",
   "scripts": {
-    "test": "node --test \"tests/**/*.test.ts\"",
-    "dev:web": "vite",
-    "build": "vite build",
+    "app": "vite build && node app/main.ts --open",
     "start": "node app/main.ts",
     "mcp": "node mcp/server.ts",
-    "typecheck": "tsc --noEmit"
+    "engines": "bash scripts/install-engines.sh",
+    "build": "vite build",
+    "dev:web": "vite",
+    "test": "node --test \"tests/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
@@ -27,5 +29,8 @@
     "fast-xml-parser": "^5.12.1",
     "typescript": "^7.1.2",
     "vite": "^8.4.4"
+  },
+  "engines": {
+    "node": ">=22.18"
   }
 }

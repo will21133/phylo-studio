@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { Store } from './store.ts';
 import { Service } from './service.ts';
 import { makeServer } from './server.ts';
@@ -13,6 +14,11 @@ server.on('error', (e: any) => {
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`Phylo Studio 已启动：http://127.0.0.1:${PORT}`);
   console.log(`项目保存在：${service.store.root}`);
+  if (process.argv.includes('--open')) {
+    const url = `http://127.0.0.1:${PORT}`;
+    const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
+    spawn(cmd, [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+  }
 });
 const stop = () => {
   service.jobs.cancelAll();

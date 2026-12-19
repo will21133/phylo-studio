@@ -91,7 +91,7 @@ export function makeServer(service: Service, port = PORT) {
 
   type Handler = (m: RegExpMatchArray, body: any, url: URL) => Promise<unknown> | unknown;
   const routes: [string, RegExp, Handler][] = [
-    ['GET', /^\/api\/info$/, async () => ({ version: APP_VERSION, dataDir: service.store.root, engines: await service.engines() })],
+    ['GET', /^\/api\/info$/, async () => ({ version: APP_VERSION, dataDir: service.store.root, engines: await service.engines(), mcp: { command: process.execPath, args: [join(APP_ROOT, 'mcp', 'server.ts')] } })],
     ['GET', /^\/api\/projects$/, () => service.store.list()],
     ['POST', /^\/api\/projects$/, (_m, b) => service.summary(service.createProject(b.name).id)],
     ['GET', /^\/api\/projects\/([^/]+)$/, (m) => service.summary(m[1])],
