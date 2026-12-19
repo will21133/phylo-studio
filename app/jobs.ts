@@ -25,7 +25,7 @@ type ProgressFn = (fraction: number, message: string) => void;
 
 /** 在工作线程里运行内置算法 */
 export function workerRunner<T>(kind: 'align' | 'nj', payload: unknown, onProgress: ProgressFn): Runner<T> {
-  const worker = new Worker(new URL('./worker.ts', import.meta.url), { workerData: { kind, payload } });
+  const worker = new Worker(new URL(import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.mjs', import.meta.url), { workerData: { kind, payload } });
   let settled = false;
   let cancelled = false;
   const promise = new Promise<T>((resolve, reject) => {

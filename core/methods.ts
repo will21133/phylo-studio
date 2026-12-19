@@ -2,6 +2,9 @@ import type { Project, TreeRecord } from './model.ts';
 import { APP_NAME, APP_VERSION } from './model.ts';
 import { MODEL_LABEL } from './distance.ts';
 
+const STRAT = { auto: '--auto 策略', linsi: 'L-INS-i 策略', fftns2: 'FFT-NS-2 策略' } as const;
+const STRAT_EN = { auto: '--auto strategy', linsi: 'L-INS-i strategy', fftns2: 'FFT-NS-2 strategy' } as const;
+
 /** 生成论文“方法”部分的描述和参考文献。只写软件真正做过的事，不夸大。 */
 export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { text: string; refs: string[] } {
   const refs: string[] = [];
@@ -12,6 +15,7 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
   const kind = ds?.type === 'protein' ? (lang === 'zh' ? '氨基酸' : 'amino acid') : lang === 'zh' ? '核苷酸' : 'nucleotide';
   const zh = lang === 'zh';
 
+  const staleNote = !!(tree.alignmentHash && aln && tree.alignmentHash !== aln.hash);
   if (tree.source === 'imported') {
     s.push(zh ? `系统发育树从外部文件导入，包含 ${nTaxa} 个分类单元。` : `The phylogenetic tree (${nTaxa} taxa) was imported from an external file.`);
   } else {
@@ -19,8 +23,8 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
       if (aln.method === 'mafft') {
         s.push(
           zh
-            ? `${nTaxa} 条${kind}序列使用 MAFFT ${aln.engineVersion ?? ''}（--auto 策略）进行多序列比对。`
-            : `${nTaxa} ${kind} sequences were aligned with MAFFT ${aln.engineVersion ?? ''} (--auto strategy).`,
+            ? `${nTaxa} 条${kind}序列使用 MAFFT ${aln.engineVersion ?? ''}（${STRAT[aln.strategy ?? 'auto']}）进行多序列比对。`
+            : `${nTaxa} ${kind} sequences were aligned with MAFFT ${aln.engineVersion ?? ''} (${STRAT_EN[aln.strategy ?? 'auto']}).`,
         );
         refs.push('Katoh K, Standley DM (2013) MAFFT multiple sequence alignment software version 7: improvements in performance and usability. Mol Biol Evol 30:772–780.');
       } else if (aln.method === 'builtin') {
@@ -32,6 +36,13 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
       } else {
         s.push(zh ? `分析使用已比对好的 ${nTaxa} 条${kind}序列。` : `A pre-aligned dataset of ${nTaxa} ${kind} sequences was analysed.`);
       }
+    }
+    if (aln?.trim && (!tree.alignmentHash || tree.alignmentHash === aln.hash)) {
+      s.push(
+        zh
+          ? `比对中缺口比例超过 ${Math.round(aln.trim.maxGap * 100)}% 的列被删除（共删除 ${aln.trim.removed} 列）。`
+          : `Alignment columns with more than ${Math.round(aln.trim.maxGap * 100)}% gaps were removed (${aln.trim.removed} columns).`,
+      );
     }
     if (tree.nSites) {
       s.push(zh ? `比对长度为 ${tree.nSites} 个位点。` : `The alignment comprised ${tree.nSites} sites.`);
@@ -89,5 +100,8 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
     s.push(zh ? '树采用中点定根方式显示。' : 'The tree is displayed with midpoint rooting.');
   }
   s.push(zh ? `树图使用 ${APP_NAME} ${APP_VERSION} 绘制。` : `The tree figure was drawn with ${APP_NAME} ${APP_VERSION}.`);
+  if (staleNote) {
+    s.unshift(zh ? '【注意：这棵树建好之后比对又被修改过，下面关于比对的描述可能与这棵树不符，建议重新建树。】' : '[Note: the alignment was modified after this tree was built; the alignment description below may not match this tree.]');
+  }
   return { text: s.join(zh ? '' : ' ').replace(/\s+/g, ' ').replace(/ ([，。；])/g, '$1'), refs: [...new Set(refs)] };
 }

@@ -18,10 +18,16 @@ export interface Dataset {
 export interface Alignment {
   method: 'mafft' | 'builtin' | 'input';
   engineVersion?: string;
+  /** MAFFT 策略：auto / linsi / fftns2 */
+  strategy?: 'auto' | 'linsi' | 'fftns2';
   createdAt: string;
   sequences: Seq[];
   datasetHash: string;
   hash: string;
+  /** 修剪信息：删掉了缺口比例过高的列 */
+  trim?: { maxGap: number; removed: number; originalLength: number };
+  /** 修剪前的比对，用于恢复 */
+  untrimmed?: Seq[];
 }
 
 export type BuildParams =

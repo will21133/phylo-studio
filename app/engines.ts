@@ -8,7 +8,7 @@ import type { Seq, SeqType } from '../core/seqio.ts';
 import { parseSequenceFile, toFasta } from '../core/seqio.ts';
 import { parseNewick, toNewick, collectSplits, leafNames, type TNode } from '../core/tree.ts';
 
-const APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const APP_ROOT = process.env.PHYLO_APP_ROOT || join(dirname(fileURLToPath(import.meta.url)), '..');
 
 export interface EngineInfo {
   name: 'mafft' | 'iqtree';
@@ -152,7 +152,10 @@ function runProc(bin: string, args: string[], cwd: string, env: NodeJS.ProcessEn
 
 // ---------------- MAFFT ----------------
 
-export function runMafft(seqs: Seq[], type: SeqType, onProgress: Progress): { promise: Promise<{ sequences: Seq[]; version: string | null }>; handle: RunHandle } {
+export type MafftStrategy = 'auto' | 'linsi' | 'fftns2';
+export const MAFFT_STRATEGY_ARGS: Record<MafftStrategy, string[]> = { auto: ['--auto'], linsi: ['--localpair', '--maxiterate', '1000'], fftns2: ['--retree', '2'] };
+
+export function runMafft(seqs: Seq[], type: SeqType, onProgress: Progress, strategy: MafftStrategy = 'auto'): { promise: Promise<{ sequences: Seq[]; version: string | null }>; handle: RunHandle } {
   const m = locateMafft();
   if (!m) throw new UserError('没有找到 MAFFT。请改用“内置比对”，或安装 MAFFT 后重试。');
   const dir = mkdtempSync(join(tmpdir(), 'phylo-mafft-'));
@@ -163,7 +166,8 @@ export function runMafft(seqs: Seq[], type: SeqType, onProgress: Progress): { pr
       const raw = seqs.map((s) => s.seq.replace(/[-?]/g, ''));
       writeFileSync(join(dir, 'in.fa'), toFasta(raw.map((seq, i) => ({ name: safeId(i), seq }))));
       onProgress(0.05, '正在用 MAFFT 比对');
-      const args = ['--auto', '--anysymbol', type === 'dna' ? '--nuc' : '--amino', '--thread', String(threads()), '--quiet', 'in.fa'];
+      if (!MAFFT_STRATEGY_ARGS[strategy]) throw new UserError('不认识的比对策略。');
+      const args = [...MAFFT_STRATEGY_ARGS[strategy], '--anysymbol', type === 'dna' ? '--nuc' : '--amino', '--thread', String(threads()), '--quiet', 'in.fa'];
       proc = runProc(m.bin, args, dir, m.libexec ? { MAFFT_BINARIES: m.libexec, TMPDIR: dir } : { TMPDIR: dir });
       const { code, stdout, stderr } = await proc.promise;
       if (cancelled) throw new UserError('已取消。');

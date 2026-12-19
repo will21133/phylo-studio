@@ -8,7 +8,7 @@
   "scripts": {
     "app": "vite build && node app/main.ts --open",
     "start": "node app/main.ts",
-    "mcp": "node mcp/server.ts",
+    "mcp": "node mcp/main.ts",
     "engines": "bash scripts/install-engines.sh",
     "build": "vite build",
     "dev:web": "vite",

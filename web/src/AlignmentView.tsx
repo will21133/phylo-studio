@@ -12,12 +12,12 @@ for (const c of 'P') AA_GROUP[c] = '#E8D36B';
 for (const c of 'HY') AA_GROUP[c] = '#6CC6C6';
 
 const CW = 11;
-const RH = 18;
-const NAME_W = 180;
+const RH = 17;
+const NAME_W = 200;
 const HEAD = 20;
 
 /** 比对查看器：用画布只绘制看得见的部分，上万条序列也不卡。 */
-export function AlignmentView({ projectId, version }: { projectId: string; version: number }) {
+export function AlignmentView({ projectId, version, dots = false }: { projectId: string; version: number; dots?: boolean }) {
   const [data, setData] = useState<{ rows: { name: string; seq: string }[]; type: 'dna' | 'protein' } | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -34,7 +34,7 @@ export function AlignmentView({ projectId, version }: { projectId: string; versi
     const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [!!data]);
 
   useEffect(() => {
     const c = canvas.current;
@@ -57,25 +57,27 @@ export function AlignmentView({ projectId, version }: { projectId: string; versi
     ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    const ref = data.rows[0]?.seq ?? '';
     for (let r = firstRow; r <= lastRow; r++) {
       const y = HEAD + r * RH - scroll.y;
       const seq = data.rows[r].seq;
       for (let j = firstCol; j <= lastCol; j++) {
         const x = NAME_W + j * CW - scroll.x;
-        const ch = seq[j];
-        const col = colors[ch];
+        const same = dots && r > 0 && seq[j] === ref[j] && seq[j] !== '-';
+        const ch = same ? '.' : seq[j];
+        const col = same ? undefined : colors[ch];
         if (col) {
           ctx.fillStyle = col;
           ctx.fillRect(x, y, CW, RH);
         }
         if (CW >= 9) {
-          ctx.fillStyle = ch === '-' ? '#bbb' : '#222';
+          ctx.fillStyle = ch === '-' || ch === '.' ? '#9aa0a6' : '#222';
           ctx.fillText(ch, x + CW / 2, y + RH / 2 + 1);
         }
       }
     }
     // 位置标尺
-    ctx.fillStyle = '#f7f7f8';
+    ctx.fillStyle = '#f3f4f6';
     ctx.fillRect(0, 0, size.w, HEAD);
     ctx.fillStyle = '#888';
     ctx.font = '11px system-ui, sans-serif';
@@ -101,9 +103,9 @@ export function AlignmentView({ projectId, version }: { projectId: string; versi
       if (name !== data.rows[r].name) name = name.slice(0, -1) + '…';
       ctx.fillText(name, 6, y + RH / 2 + 1);
     }
-    ctx.fillStyle = '#f7f7f8';
+    ctx.fillStyle = '#f3f4f6';
     ctx.fillRect(0, 0, NAME_W, HEAD);
-  }, [data, scroll, size]);
+  }, [data, scroll, size, dots]);
 
   if (!data) return <div className="muted">加载比对…</div>;
   const L = data.rows[0]?.seq.length ?? 0;

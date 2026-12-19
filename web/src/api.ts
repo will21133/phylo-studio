@@ -30,8 +30,10 @@ export interface EngineInfo {
 export interface Info {
   version: string;
   dataDir: string;
+  exportDir: string;
+  desktop: boolean;
   engines: EngineInfo[];
-  mcp: { command: string; args: string[] };
+  mcp: { command: string; args: string[]; env: Record<string, string> };
 }
 
 export interface ProjectSummaryItem {
@@ -52,6 +54,7 @@ export interface Job {
   progress: number;
   message: string;
   error?: string;
+  startedAt?: string;
 }
 
 export interface TreeInfo {
@@ -87,8 +90,10 @@ export interface Summary {
   };
   alignment: null | {
     method: 'mafft' | 'builtin' | 'input';
+    strategy?: 'auto' | 'linsi' | 'fftns2';
     engineVersion?: string;
     stale: boolean;
+    trim: null | { maxGap: number; removed: number; originalLength: number };
     length?: number;
     gapColumns?: number;
     variableSites?: number;
@@ -137,12 +142,29 @@ export const api = {
   remove: (id: string) => req('DELETE', `/api/projects/${id}`),
   sequences: (id: string) =>
     req<{ dataset: { name: string; seq: string }[]; alignment: { name: string; seq: string }[] | null; type: 'dna' | 'protein' | null }>('GET', `/api/projects/${id}/sequences`),
-  importSeqs: (id: string, text: string, fileName: string) =>
-    req<{ warnings: string[]; aligned: boolean; type: string; count: number }>('POST', `/api/projects/${id}/import`, { text, fileName }),
+  importSeqs: (id: string, text: string, fileName: string, mode: 'replace' | 'append' = 'replace') =>
+    req<{ warnings: string[]; aligned: boolean; type: string; count: number; added?: number }>('POST', `/api/projects/${id}/import`, { text, fileName, mode }),
+  trim: (id: string, maxGap: number) => req('POST', `/api/projects/${id}/trim`, { maxGap }),
+  untrim: (id: string) => req('POST', `/api/projects/${id}/untrim`),
+  distances: (id: string, model: string, gaps: string) =>
+    req<{ names: string[]; matrix: (number | null)[][] | null; failures: number; tooLarge?: boolean }>('GET', `/api/projects/${id}/distances?model=${model}&gaps=${gaps}`),
+  distancesCsv: (id: string, model: string, gaps: string) => req<string>('GET', `/api/projects/${id}/distances.csv?model=${model}&gaps=${gaps}`),
+  compare: (id: string, a: string, b: string) =>
+    req<{ a: string; b: string; commonTaxa: number; onlyInA: string[]; onlyInB: string[]; rf: number; maxRf: number; same: boolean; cladesOnlyInA: string[][]; cladesOnlyInB: string[][] }>(
+      'GET',
+      `/api/projects/${id}/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`,
+    ),
+  exportProject: (id: string) => req<string>('GET', `/api/projects/${id}/export/project`),
+  importProject: (text: string) => req<Summary>('POST', '/api/projects-import', { text }),
+  duplicate: (id: string) => req<Summary>('POST', `/api/projects/${id}/duplicate`),
+  trash: () => req<{ file: string; id: string; name: string; deletedAt: string; nSeq: number; nTrees: number }[]>('GET', '/api/trash'),
+  restore: (file: string) => req<{ id: string }>('POST', '/api/trash/restore', { file }),
+  reveal: (path: string) => req('POST', '/api/reveal', { path }),
+  openDataFolder: () => req('POST', '/api/open-data-folder'),
   importTree: (id: string, text: string, fileName: string) => req('POST', `/api/projects/${id}/import-tree`, { text, fileName }),
   example: (id: string) => req<{ warnings: string[]; aligned: boolean; count: number }>('POST', `/api/projects/${id}/example`),
   removeSeqs: (id: string, names: string[]) => req('POST', `/api/projects/${id}/remove-sequences`, { names }),
-  align: (id: string, method: 'mafft' | 'builtin') => req<Job>('POST', `/api/projects/${id}/align`, { method }),
+  align: (id: string, method: 'mafft' | 'builtin', strategy: 'auto' | 'linsi' | 'fftns2' = 'auto') => req<Job>('POST', `/api/projects/${id}/align`, { method, strategy }),
   build: (id: string, params: unknown) => req<Job>('POST', `/api/projects/${id}/build`, { params }),
   job: (jobId: string) => req<Job>('GET', `/api/jobs/${jobId}`),
   cancel: (jobId: string) => req<Job>('POST', `/api/jobs/${jobId}/cancel`),
@@ -152,12 +174,41 @@ export const api = {
   style: (id: string, commands: StyleCommand[]) => req('POST', `/api/projects/${id}/style`, { commands }),
   undo: (id: string) => req('POST', `/api/projects/${id}/undo`),
   redo: (id: string) => req('POST', `/api/projects/${id}/redo`),
-  render: (id: string, selected: number | null, interactive = true) =>
-    req<Rendered>('GET', `/api/projects/${id}/render?interactive=${interactive ? 1 : 0}${selected !== null ? `&selected=${selected}` : ''}`),
+  render: (id: string, selected: number | null, interactive = true, treeId?: string) =>
+    req<Rendered>('GET', `/api/projects/${id}/render?interactive=${interactive ? 1 : 0}${selected !== null ? `&selected=${selected}` : ''}${treeId ? `&tree=${encodeURIComponent(treeId)}` : ''}`),
   newick: (id: string, display: boolean) => req<string>('GET', `/api/projects/${id}/export/newick?display=${display ? 1 : 0}`),
   alignmentFasta: (id: string) => req<string>('GET', `/api/projects/${id}/export/alignment`),
   methods: (id: string, lang: 'zh' | 'en') => req<{ text: string; refs: string[] }>('GET', `/api/projects/${id}/methods?lang=${lang}`),
 };
+
+let desktopMode = false;
+export function setDesktopMode(v: boolean) {
+  desktopMode = v;
+}
+
+function blobToBase64(b: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1] ?? '');
+    r.onerror = () => reject(new ApiError('文件生成失败。'));
+    r.readAsDataURL(b);
+  });
+}
+
+/**
+ * 保存文件。浏览器里走普通下载；桌面版里保存到“下载”文件夹并返回路径（可以在访达中显示）。
+ */
+export async function saveFile(name: string, content: string | Blob, type = 'text/plain;charset=utf-8'): Promise<{ path?: string; name: string }> {
+  if (desktopMode) {
+    const r =
+      typeof content === 'string'
+        ? await req<{ path: string; name: string }>('POST', '/api/save', { name, content })
+        : await req<{ path: string; name: string }>('POST', '/api/save', { name, content: await blobToBase64(content), encoding: 'base64' });
+    return r;
+  }
+  download(name, content, type);
+  return { name };
+}
 
 export function download(name: string, content: string | Blob, type = 'text/plain;charset=utf-8') {
   const blob = typeof content === 'string' ? new Blob([content], { type }) : content;

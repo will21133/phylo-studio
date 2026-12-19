@@ -1,7 +1,9 @@
 import { UserError, hashString, newId } from '../core/util.ts';
 import { parseSequenceFile, toFasta, alignmentStats, type Seq } from '../core/seqio.ts';
-import { parseNewick, toNewick, leafNames, collectSplits } from '../core/tree.ts';
-import { defaultStyle, applyStyleCommand, type StyleCommand } from '../core/style.ts';
+import { parseNewick, toNewick, leafNames, collectSplits, compareTrees } from '../core/tree.ts';
+import { trimGappyColumns } from '../core/trim.ts';
+import { encode, baseWeights, distanceMatrix, type DistModel, type GapMode } from '../core/distance.ts';
+import { defaultStyle, applyStyleCommand, sanitizeStyle, type StyleCommand } from '../core/style.ts';
 import { renderTree, type RenderOptions, type RenderResult } from '../core/render.ts';
 import { methodsText } from '../core/methods.ts';
 import { exampleDataset } from '../core/simulate.ts';
@@ -81,11 +83,12 @@ export class Service {
 
   // ---------- 数据 ----------
 
-  importSequences(id: string, text: string, fileName: string, source: Actor = 'user') {
+  importSequences(id: string, text: string, fileName: string, source: Actor = 'user', mode: 'replace' | 'append' = 'replace') {
     if (this.jobs.running(id)) throw new UserError('有任务正在运行，请等它完成或取消后再导入。');
+    if (mode === 'append') return this.appendSequences(id, text, fileName, source);
     const parsed = parseSequenceFile(text);
     if (parsed.sequences.length < 2) {
-      throw new UserError('文件里只有 1 条序列。建树至少需要 3 条序列，请导入包含多条序列的文件。');
+      throw new UserError('文件里只有 1 条序列。建树至少需要 3 条序列，请导入包含多条序列的文件；如果是要加到现有数据里，请选择“追加”。');
     }
     const src = checkName(fileName || '导入的序列', '文件名');
     const now = new Date().toISOString();
@@ -111,6 +114,210 @@ export class Service {
       log(p, source, `导入 ${parsed.sequences.length} 条${parsed.type === 'dna' ? 'DNA' : '蛋白质'}序列（${src}，${parsed.format} 格式）${parsed.aligned ? '，已是比对好的数据' : ''}`);
     });
     return { project, warnings: parsed.warnings, aligned: parsed.aligned, type: parsed.type, count: parsed.sequences.length };
+  }
+
+  private appendSequences(id: string, text: string, fileName: string, source: Actor) {
+    const parsed = parseSequenceFile(text);
+    const src = checkName(fileName || '追加的序列', '文件名');
+    const warnings = [...parsed.warnings];
+    let added = 0;
+    const { project } = this.store.update(id, (p) => {
+      if (!p.dataset) throw new UserError('还没有序列，不能追加。请直接导入。');
+      if (p.dataset.type !== parsed.type) {
+        throw new UserError(`现有数据是${p.dataset.type === 'dna' ? 'DNA' : '蛋白质'}序列，新文件是${parsed.type === 'dna' ? 'DNA' : '蛋白质'}序列，不能混在一起。`);
+      }
+      const names = new Set(p.dataset.sequences.map((x) => x.name));
+      const seqs = [...p.dataset.sequences];
+      for (const q of parsed.sequences) {
+        let name = q.name;
+        if (names.has(name)) {
+          let k = 2;
+          while (names.has(`${q.name} (${k})`)) k++;
+          name = `${q.name} (${k})`;
+          warnings.push(`新序列“${q.name}”和已有序列重名，已改名为“${name}”。`);
+        }
+        names.add(name);
+        // 追加的序列一律去掉缺口：合并后需要重新比对
+        seqs.push({ name, seq: q.seq.replace(/[-?]/g, '') || q.seq });
+        added++;
+      }
+      if (seqs.length > 5000) throw new UserError('合并后序列超过 5000 条，目前不支持。');
+      // 原来的序列也要去掉缺口，保证重新比对时一致
+      p.dataset.sequences = seqs.map((x) => ({ name: x.name, seq: x.seq.replace(/[-?]/g, '') }));
+      p.dataset.hash = hashString(p.dataset.sequences.map((x) => x.name + '\n' + x.seq).join('\n'));
+      p.dataset.sourceName = `${p.dataset.sourceName} + ${src}`;
+      p.alignment = null;
+      log(p, source, `追加 ${added} 条序列（${src}），需要重新比对`);
+    });
+    return { project, warnings, aligned: false, type: parsed.type, count: project.dataset!.sequences.length, added };
+  }
+
+  trimAlignment(id: string, maxGapPercent: number, source: Actor = 'user'): Project {
+    if (this.jobs.running(id)) throw new UserError('有任务正在运行，请等它完成或取消后再修改比对。');
+    if (typeof maxGapPercent !== 'number' || !Number.isFinite(maxGapPercent)) throw new UserError('请输入缺口比例阈值。');
+    return this.store.update(id, (p) => {
+      if (!p.alignment) throw new UserError('还没有比对结果。');
+      const base = p.alignment.untrimmed ?? p.alignment.sequences;
+      const { sequences, removed } = trimGappyColumns(base, maxGapPercent / 100);
+      if (removed === 0) {
+        if (p.alignment.untrimmed) {
+          p.alignment.sequences = base;
+          delete p.alignment.untrimmed;
+          delete p.alignment.trim;
+          p.alignment.hash = hashString(base.map((x) => x.name + '\n' + x.seq).join('\n'));
+        }
+        log(p, source, `修剪比对：没有缺口比例超过 ${maxGapPercent}% 的列`);
+        return;
+      }
+      p.alignment.untrimmed = base;
+      p.alignment.sequences = sequences;
+      p.alignment.trim = { maxGap: maxGapPercent / 100, removed, originalLength: base[0].seq.length };
+      p.alignment.hash = hashString(sequences.map((x) => x.name + '\n' + x.seq).join('\n'));
+      log(p, source, `修剪比对：删除缺口比例超过 ${maxGapPercent}% 的 ${removed} 列，剩余 ${sequences[0].seq.length} 列`);
+    }).project;
+  }
+
+  restoreAlignment(id: string, source: Actor = 'user'): Project {
+    return this.store.update(id, (p) => {
+      if (!p.alignment?.untrimmed) throw new UserError('比对没有被修剪过。');
+      p.alignment.sequences = p.alignment.untrimmed;
+      delete p.alignment.untrimmed;
+      delete p.alignment.trim;
+      p.alignment.hash = hashString(p.alignment.sequences.map((x) => x.name + '\n' + x.seq).join('\n'));
+      log(p, source, '恢复修剪前的比对');
+    }).project;
+  }
+
+  distances(id: string, model: DistModel, gaps: GapMode) {
+    const p = this.store.read(id);
+    if (!p.alignment || !p.dataset) throw new UserError('需要先完成比对，才能计算距离。');
+    if (!['p', 'jc69', 'k2p', 'poisson'].includes(model)) throw new UserError('不认识的距离模型。');
+    if (gaps !== 'pairwise' && gaps !== 'complete') throw new UserError('缺口处理方式不正确。');
+    if (p.dataset.type === 'protein' && (model === 'jc69' || model === 'k2p')) throw new UserError('蛋白质序列请选择 p-距离 或 Poisson。');
+    if (p.dataset.type === 'dna' && model === 'poisson') throw new UserError('DNA 序列请选择 p-距离、JC69 或 K2P。');
+    const rows = p.alignment.sequences;
+    if (rows.length > 3000) throw new UserError('序列超过 3000 条，距离矩阵太大，暂不支持。');
+    const enc = encode(rows.map((r) => r.seq), p.dataset.type);
+    const { D, failures } = distanceMatrix(enc, baseWeights(enc, gaps), model);
+    const n = rows.length;
+    const matrix: (number | null)[][] = [];
+    for (let i = 0; i < n; i++) {
+      const row: (number | null)[] = [];
+      for (let j = 0; j < n; j++) {
+        const v = i === j ? 0 : D[i * n + j];
+        row.push(Number.isFinite(v) ? v : null);
+      }
+      matrix.push(row);
+    }
+    return { names: rows.map((r) => r.name), matrix, model, gaps, failures: failures.length };
+  }
+
+  distancesCsv(id: string, model: DistModel, gaps: GapMode): string {
+    const d = this.distances(id, model, gaps);
+    const q = (x: string) => (/[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x);
+    const lines = ['' + ',' + d.names.map(q).join(',')];
+    d.matrix.forEach((row, i) => lines.push(q(d.names[i]) + ',' + row.map((v) => (v === null ? 'NA' : v.toFixed(6))).join(',')));
+    return '\uFEFF' + lines.join('\n') + '\n';
+  }
+
+  compare(id: string, treeA: string, treeB: string) {
+    const p = this.store.read(id);
+    const a = p.trees.find((t) => t.id === treeA);
+    const b = p.trees.find((t) => t.id === treeB);
+    if (!a || !b) throw new UserError('找不到要比较的树。');
+    const r = compareTrees(parseNewick(a.newick), parseNewick(b.newick));
+    return { a: a.name, b: b.name, ...r };
+  }
+
+  // ---------- 项目文件 ----------
+
+  exportProject(id: string): string {
+    const p = this.store.read(id);
+    const { undo: _u, redo: _r, ...rest } = p;
+    return JSON.stringify({ format: 'phylo-studio-project', version: 1, project: rest });
+  }
+
+  importProject(text: string, source: Actor = 'user'): Project {
+    let data: any;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new UserError('这个文件不是 Phylo Studio 项目文件。');
+    }
+    const q = data?.format === 'phylo-studio-project' ? data.project : null;
+    if (!q || typeof q !== 'object') throw new UserError('这个文件不是 Phylo Studio 项目文件。');
+    const warnings: string[] = [];
+    const p = this.createProject(typeof q.name === 'string' && q.name.trim() ? q.name.slice(0, 100) + '（导入）' : '导入的项目', source);
+    const isSeqs = (x: any) => Array.isArray(x) && x.every((s: any) => s && typeof s.name === 'string' && typeof s.seq === 'string' && /^[A-Za-z\-?*.]*$/.test(s.seq));
+    return this.store.update(p.id, (t) => {
+      if (q.dataset && isSeqs(q.dataset.sequences) && (q.dataset.type === 'dna' || q.dataset.type === 'protein')) {
+        const seqs = q.dataset.sequences.map((s: Seq) => ({ name: s.name.slice(0, 500), seq: s.seq.toUpperCase() }));
+        t.dataset = {
+          sourceName: String(q.dataset.sourceName ?? '导入的项目').slice(0, 200),
+          format: String(q.dataset.format ?? 'FASTA').slice(0, 20),
+          type: q.dataset.type,
+          importedAt: String(q.dataset.importedAt ?? new Date().toISOString()),
+          sequences: seqs,
+          hash: hashString(seqs.map((x: Seq) => x.name + '\n' + x.seq).join('\n')),
+        };
+        if (q.alignment && isSeqs(q.alignment.sequences) && q.alignment.sequences.length && new Set(q.alignment.sequences.map((s: Seq) => s.seq.length)).size === 1) {
+          const al = q.alignment.sequences.map((s: Seq) => ({ name: s.name, seq: s.seq.toUpperCase() }));
+          t.alignment = {
+            method: ['mafft', 'builtin', 'input'].includes(q.alignment.method) ? q.alignment.method : 'input',
+            engineVersion: typeof q.alignment.engineVersion === 'string' ? q.alignment.engineVersion.slice(0, 40) : undefined,
+            createdAt: String(q.alignment.createdAt ?? new Date().toISOString()),
+            sequences: al,
+            datasetHash: t.dataset.hash,
+            hash: typeof q.alignment.hash === 'string' ? q.alignment.hash : hashString(al.map((x: Seq) => x.name + '\n' + x.seq).join('\n')),
+          };
+        }
+      }
+      for (const tr of Array.isArray(q.trees) ? q.trees.slice(0, MAX_TREES) : []) {
+        try {
+          const parsed = parseNewick(String(tr.newick ?? ''));
+          const supports: Record<string, number> = {};
+          if (tr.supports && typeof tr.supports === 'object') for (const [k, v] of Object.entries(tr.supports)) if (typeof v === 'number' && v >= 0 && v <= 100) supports[k] = v;
+          const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+          const str = (v: unknown, n = 80) => (typeof v === 'string' ? v.slice(0, n) : undefined);
+          const pr = tr.params;
+          let params: BuildParams | undefined;
+          if (pr?.method === 'iqtree' && typeof pr.model === 'string') {
+            params = { method: 'iqtree', model: pr.model.slice(0, 80), bootstrap: ['ufboot', 'standard', 'none'].includes(pr.bootstrap) ? pr.bootstrap : 'none', replicates: num(pr.replicates) ?? 0, seed: num(pr.seed) ?? 0 };
+          } else if (pr?.method === 'nj' && ['p', 'jc69', 'k2p', 'poisson'].includes(pr.model)) {
+            params = { method: 'nj', model: pr.model, gaps: pr.gaps === 'complete' ? 'complete' : 'pairwise', replicates: num(pr.replicates) ?? 0, seed: num(pr.seed) ?? 0 };
+          }
+          t.trees.push({
+            createdAt: str(tr.createdAt, 40) ?? new Date().toISOString(),
+            source: tr.source === 'built' ? 'built' : 'imported',
+            params,
+            alignmentHash: str(tr.alignmentHash, 40),
+            nSites: num(tr.nSites),
+            sitesUsed: num(tr.sitesUsed),
+            bestModel: str(tr.bestModel),
+            logLikelihood: num(tr.logLikelihood),
+            engineVersion: str(tr.engineVersion, 40),
+            durationMs: num(tr.durationMs),
+            id: newId('t'),
+            name: String(tr.name ?? '树').slice(0, 120),
+            newick: toNewick(parsed),
+            supports,
+            nTaxa: leafNames(parsed).length,
+            warnings: Array.isArray(tr.warnings) ? tr.warnings.filter((w: unknown) => typeof w === 'string') : [],
+          });
+        } catch {
+          warnings.push('有一棵树的数据损坏，已跳过。');
+        }
+      }
+      t.activeTreeId = t.trees.at(-1)?.id ?? null;
+      t.style = sanitizeStyle(q.style);
+      log(t, source, `从项目文件导入${warnings.length ? `（${warnings.join('；')}）` : ''}`);
+    }).project;
+  }
+
+  duplicateProject(id: string, source: Actor = 'user'): Project {
+    const p = this.importProject(this.exportProject(id), source);
+    const name = this.store.read(id).name;
+    return this.renameProject(p.id, `${name}（副本）`.slice(0, 120), source);
   }
 
   loadExample(id: string, source: Actor = 'user') {
@@ -199,20 +406,21 @@ export class Service {
 
   // ---------- 比对 ----------
 
-  startAlign(id: string, method: 'mafft' | 'builtin', source: Actor = 'user'): JobInfo {
+  startAlign(id: string, method: 'mafft' | 'builtin', source: Actor = 'user', strategy: 'auto' | 'linsi' | 'fftns2' = 'auto'): JobInfo {
     if (method !== 'mafft' && method !== 'builtin') throw new UserError('比对方法只能是 mafft 或 builtin。');
+    if (!['auto', 'linsi', 'fftns2'].includes(strategy)) throw new UserError('不认识的比对策略。');
     const p = this.store.read(id);
     if (!p.dataset) throw new UserError('还没有导入序列。');
     const ds = p.dataset;
     if (ds.sequences.length < 2) throw new UserError('至少需要 2 条序列才能比对。');
-    const title = method === 'mafft' ? 'MAFFT 比对' : '内置比对';
+    const title = method === 'mafft' ? `MAFFT 比对${strategy === 'linsi' ? '（L-INS-i）' : strategy === 'fftns2' ? '（FFT-NS-2）' : ''}` : '内置比对';
     return this.jobs.start<{ seqs: Seq[]; version: string | null }>(
       id,
       'align',
       title,
       (progress) => {
         if (method === 'mafft') {
-          const r = runMafft(ds.sequences, ds.type, progress);
+          const r = runMafft(ds.sequences, ds.type, progress, strategy);
           return { promise: r.promise.then((x) => ({ seqs: x.sequences, version: x.version })), cancel: r.handle.cancel };
         }
         const r = workerRunner<Seq[]>('align', { seqs: ds.sequences, type: ds.type }, progress);
@@ -225,6 +433,7 @@ export class Service {
           }
           const aln: Alignment = {
             method,
+            strategy: method === 'mafft' ? strategy : undefined,
             engineVersion: res.version ?? undefined,
             createdAt: new Date().toISOString(),
             sequences: res.seqs,
@@ -455,8 +664,10 @@ export class Service {
       alignment: aln
         ? {
             method: aln.method,
+            strategy: aln.strategy,
             engineVersion: aln.engineVersion,
             stale: !!p.dataset && aln.datasetHash !== p.dataset.hash,
+            trim: aln.trim ?? null,
             ...stats,
           }
         : null,
@@ -473,7 +684,7 @@ export class Service {
         engineVersion: t.engineVersion,
         durationMs: t.durationMs,
         warnings: t.warnings,
-        stale: !!t.alignmentHash && !!aln && t.alignmentHash !== aln.hash,
+        stale: !!t.alignmentHash && (!aln || t.alignmentHash !== aln.hash),
         hasSupport: Object.keys(t.supports).length > 0,
       })),
       activeTreeId: p.activeTreeId,

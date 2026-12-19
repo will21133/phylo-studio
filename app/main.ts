@@ -20,10 +20,21 @@ server.listen(PORT, '127.0.0.1', () => {
     spawn(cmd, [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
   }
 });
-const stop = () => {
+// 桌面版：父进程（桌面程序）退出后，服务也自动退出
+const parent = Number(process.env.PHYLO_PARENT_PID || 0);
+if (parent > 0) {
+  setInterval(() => {
+    try {
+      process.kill(parent, 0);
+    } catch {
+      stop();
+    }
+  }, 2000).unref();
+}
+function stop() {
   service.jobs.cancelAll();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();
-};
+}
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);

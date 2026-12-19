@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFileSync, existsSync, statSync } from 'node:fs';
-import { join, normalize, extname, sep } from 'node:path';
+import { readFileSync, existsSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { join, normalize, extname, sep, basename, dirname } from 'node:path';
 import { UserError } from '../core/util.ts';
 import { keyOfNode } from '../core/render.ts';
 import { APP_VERSION } from '../core/model.ts';
@@ -17,6 +19,44 @@ const PORT = Number(process.env.PHYLO_PORT || 5178);
 const HOST = '127.0.0.1';
 const MAX_BODY = 80 * 1024 * 1024;
 const DIST = join(APP_ROOT, 'dist');
+
+
+// ---------- 桌面版：保存导出文件、在访达中显示 ----------
+
+const SAVE_EXT = new Set(['svg', 'png', 'nwk', 'tre', 'fasta', 'fa', 'csv', 'txt', 'phylo', 'json']);
+const savedPaths = new Set<string>();
+
+function exportDir(): string {
+  return process.env.PHYLO_EXPORT_DIR || join(homedir(), 'Downloads');
+}
+
+function saveExport(name: string, content: unknown, base64: boolean) {
+  if (typeof content !== 'string') throw new UserError('没有要保存的内容。');
+  let base = basename(name).replace(/[\\/:*?"<>|\n\r\t]+/g, '_').trim().slice(0, 120);
+  const ext = extname(base).slice(1).toLowerCase();
+  if (!base || !SAVE_EXT.has(ext)) throw new UserError('不支持保存这种文件。');
+  const dir = exportDir();
+  mkdirSync(dir, { recursive: true });
+  const stem = base.slice(0, base.length - ext.length - 1);
+  let target = join(dir, base);
+  for (let k = 2; existsSync(target); k++) target = join(dir, `${stem} (${k}).${ext}`);
+  writeFileSync(target, base64 ? Buffer.from(content, 'base64') : content, { flag: 'wx' });
+  savedPaths.add(target);
+  return { path: target, name: basename(target) };
+}
+
+function openPath(p: string, select = false) {
+  const plat = process.platform;
+  const [cmd, args] =
+    plat === 'darwin' ? ['open', select ? ['-R', p] : [p]] : plat === 'win32' ? ['explorer', select ? [`/select,${p}`] : [p]] : ['xdg-open', [select ? dirname(p) : p]];
+  spawn(cmd, args as string[], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+}
+
+function reveal(p: string) {
+  if (!savedPaths.has(p)) throw new UserError('找不到这个文件。');
+  openPath(p, true);
+  return { ok: true };
+}
 
 export function makeServer(service: Service, port = PORT) {
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
@@ -91,7 +131,31 @@ export function makeServer(service: Service, port = PORT) {
 
   type Handler = (m: RegExpMatchArray, body: any, url: URL) => Promise<unknown> | unknown;
   const routes: [string, RegExp, Handler][] = [
-    ['GET', /^\/api\/info$/, async () => ({ version: APP_VERSION, dataDir: service.store.root, engines: await service.engines(), mcp: { command: process.execPath, args: [join(APP_ROOT, 'mcp', 'server.ts')] } })],
+    ['GET', /^\/api\/info$/, async () => ({
+      version: APP_VERSION,
+      dataDir: service.store.root,
+      exportDir: exportDir(),
+      desktop: process.env.PHYLO_DESKTOP === '1',
+      engines: await service.engines(),
+      mcp: { command: process.execPath, args: [process.env.PHYLO_MCP_ENTRY || join(APP_ROOT, 'mcp', 'main.ts')], env: { PHYLO_DATA_DIR: service.store.root } },
+    })],
+    ['POST', /^\/api\/save$/, (_m, b) => saveExport(String(b.name ?? ''), b.content, b.encoding === 'base64')],
+    ['POST', /^\/api\/reveal$/, (_m, b) => reveal(String(b.path ?? ''))],
+    ['POST', /^\/api\/open-data-folder$/, () => (openPath(service.store.root), { ok: true })],
+    ['GET', /^\/api\/trash$/, () => service.store.listTrash()],
+    ['POST', /^\/api\/trash\/restore$/, (_m, b) => ({ id: service.store.restoreFromTrash(String(b.file ?? '')) })],
+    ['POST', /^\/api\/projects-import$/, (_m, b) => service.summary(service.importProject(String(b.text ?? '')).id)],
+    ['POST', /^\/api\/projects\/([^/]+)\/duplicate$/, (m) => service.summary(service.duplicateProject(m[1]).id)],
+    ['GET', /^\/api\/projects\/([^/]+)\/export\/project$/, (m) => service.exportProject(m[1])],
+    ['POST', /^\/api\/projects\/([^/]+)\/trim$/, (m, b) => (service.trimAlignment(m[1], Number(b.maxGap)), { ok: true })],
+    ['POST', /^\/api\/projects\/([^/]+)\/untrim$/, (m) => (service.restoreAlignment(m[1]), { ok: true })],
+    ['GET', /^\/api\/projects\/([^/]+)\/distances$/, (m, _b, url) => {
+      const d = service.distances(m[1], (url.searchParams.get('model') ?? 'p') as any, (url.searchParams.get('gaps') ?? 'pairwise') as any);
+      if (d.names.length > 400) return { ...d, matrix: null, tooLarge: true };
+      return d;
+    }],
+    ['GET', /^\/api\/projects\/([^/]+)\/distances\.csv$/, (m, _b, url) => service.distancesCsv(m[1], (url.searchParams.get('model') ?? 'p') as any, (url.searchParams.get('gaps') ?? 'pairwise') as any)],
+    ['GET', /^\/api\/projects\/([^/]+)\/compare$/, (m, _b, url) => service.compare(m[1], url.searchParams.get('a') ?? '', url.searchParams.get('b') ?? '')],
     ['GET', /^\/api\/projects$/, () => service.store.list()],
     ['POST', /^\/api\/projects$/, (_m, b) => service.summary(service.createProject(b.name).id)],
     ['GET', /^\/api\/projects\/([^/]+)$/, (m) => service.summary(m[1])],
@@ -103,8 +167,8 @@ export function makeServer(service: Service, port = PORT) {
       return { dataset: p.dataset?.sequences ?? [], alignment: p.alignment?.sequences ?? null, type: p.dataset?.type ?? null };
     }],
     ['POST', /^\/api\/projects\/([^/]+)\/import$/, (m, b) => {
-      const r = service.importSequences(m[1], String(b.text ?? ''), String(b.fileName ?? ''));
-      return { warnings: r.warnings, aligned: r.aligned, type: r.type, count: r.count };
+      const r = service.importSequences(m[1], String(b.text ?? ''), String(b.fileName ?? ''), 'user', b.mode === 'append' ? 'append' : 'replace');
+      return { warnings: r.warnings, aligned: r.aligned, type: r.type, count: r.count, added: (r as any).added };
     }],
     ['POST', /^\/api\/projects\/([^/]+)\/import-tree$/, (m, b) => (service.importTree(m[1], String(b.text ?? ''), String(b.fileName ?? '')), { ok: true })],
     ['POST', /^\/api\/projects\/([^/]+)\/example$/, (m) => {
@@ -112,7 +176,7 @@ export function makeServer(service: Service, port = PORT) {
       return { warnings: r.warnings, aligned: r.aligned, type: r.type, count: r.count };
     }],
     ['POST', /^\/api\/projects\/([^/]+)\/remove-sequences$/, (m, b) => (service.removeSequences(m[1], b.names), { ok: true })],
-    ['POST', /^\/api\/projects\/([^/]+)\/align$/, (m, b) => service.startAlign(m[1], b.method)],
+    ['POST', /^\/api\/projects\/([^/]+)\/align$/, (m, b) => service.startAlign(m[1], b.method, 'user', ['auto', 'linsi', 'fftns2'].includes(b.strategy) ? b.strategy : 'auto')],
     ['POST', /^\/api\/projects\/([^/]+)\/build$/, (m, b) => service.startBuild(m[1], b.params)],
     ['GET', /^\/api\/projects\/([^/]+)\/jobs$/, (m) => service.jobs.forProject(m[1])],
     ['POST', /^\/api\/jobs\/([^/]+)\/cancel$/, (m) => service.jobs.cancel(m[1])],

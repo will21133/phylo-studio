@@ -39,7 +39,7 @@ npm run app          # 构建界面、启动并自动打开浏览器
   "mcpServers": {
     "phylo-studio": {
       "command": "node",
-      "args": ["/你的路径/phylo-studio/mcp/server.ts"]
+      "args": ["/你的路径/phylo-studio/mcp/main.ts"]
     }
   }
 }

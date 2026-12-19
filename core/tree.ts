@@ -371,3 +371,57 @@ export function rfDistance(a: TNode, b: TNode): number {
   for (const k of sb) if (!sa.has(k)) d++;
   return d;
 }
+
+/** 只保留指定物种，去掉只剩一个孩子的节点（分支长度相加） */
+export function pruneTree(root: TNode, keep: Set<string>): TNode | null {
+  const rec = (n: TNode): TNode | null => {
+    if (!n.children.length) return keep.has(n.name ?? '') ? { ...n, children: [] } : null;
+    const kids = n.children.map(rec).filter((x): x is TNode => x !== null);
+    if (kids.length === 0) return null;
+    if (kids.length === 1) {
+      const only = kids[0];
+      return { ...only, length: (only.length ?? 0) + (n.length ?? 0) };
+    }
+    return { ...n, children: kids };
+  };
+  return rec(root);
+}
+
+export interface TreeComparison {
+  commonTaxa: number;
+  onlyInA: string[];
+  onlyInB: string[];
+  rf: number;
+  maxRf: number;
+  same: boolean;
+  /** A 有而 B 没有的分组（每个分组是物种名列表，较小的一侧） */
+  cladesOnlyInA: string[][];
+  cladesOnlyInB: string[][];
+}
+
+/** 比较两棵树（按无根划分）。物种不完全相同时，只比较共有的物种。 */
+export function compareTrees(a: TNode, b: TNode): TreeComparison {
+  const na = new Set(leafNames(a));
+  const nb = new Set(leafNames(b));
+  const common = new Set([...na].filter((x) => nb.has(x)));
+  const onlyInA = [...na].filter((x) => !nb.has(x)).sort();
+  const onlyInB = [...nb].filter((x) => !na.has(x)).sort();
+  if (common.size < 4) {
+    return { commonTaxa: common.size, onlyInA, onlyInB, rf: 0, maxRf: 0, same: true, cladesOnlyInA: [], cladesOnlyInB: [] };
+  }
+  const pa = pruneTree(a, common)!;
+  const pb = pruneTree(b, common)!;
+  const sa = new Set(collectSplits(pa).keys());
+  const sb = new Set(collectSplits(pb).keys());
+  const all = [...common].sort();
+  const smaller = (k: string) => {
+    const side = k.split('\n');
+    if (side.length <= all.length / 2) return side;
+    const s = new Set(side);
+    return all.filter((x) => !s.has(x));
+  };
+  const cladesOnlyInA = [...sa].filter((k) => !sb.has(k)).map(smaller);
+  const cladesOnlyInB = [...sb].filter((k) => !sa.has(k)).map(smaller);
+  const rf = cladesOnlyInA.length + cladesOnlyInB.length;
+  return { commonTaxa: common.size, onlyInA, onlyInB, rf, maxRf: 2 * (common.size - 3), same: rf === 0, cladesOnlyInA, cladesOnlyInB };
+}

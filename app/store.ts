@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, existsSync, rmdirSync, statSync, fsyncSync, openSync, closeSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, existsSync, rmdirSync, rmSync, statSync, fsyncSync, openSync, closeSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -110,6 +110,35 @@ export class Store {
     });
   }
 
+  listTrash(): { file: string; id: string; name: string; deletedAt: string; nSeq: number; nTrees: number }[] {
+    const out = [];
+    for (const f of readdirSync(this.trashDir)) {
+      const m = /^([a-z0-9]{6,40})__(.+)\.json$/.exec(f);
+      if (!m) continue;
+      try {
+        const p = JSON.parse(readFileSync(join(this.trashDir, f), 'utf8')) as Project;
+        out.push({ file: f, id: m[1], name: String(p.name ?? '未命名'), deletedAt: statSync(join(this.trashDir, f)).mtime.toISOString(), nSeq: p.dataset?.sequences?.length ?? 0, nTrees: p.trees?.length ?? 0 });
+      } catch {
+        /* 跳过损坏的文件 */
+      }
+    }
+    return out.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+  }
+
+  restoreFromTrash(file: string): string {
+    const m = typeof file === 'string' ? /^([a-z0-9]{6,40})__[A-Za-z0-9TZ\-]+\.json$/.exec(file) : null;
+    if (!m) throw new UserError('回收站里没有这个项目。');
+    const src = join(this.trashDir, file);
+    if (!existsSync(src)) throw new UserError('回收站里没有这个项目。');
+    let id = m[1];
+    if (this.exists(id)) id = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const p = JSON.parse(readFileSync(src, 'utf8')) as Project;
+    p.id = id;
+    this.withLock(id, () => this.writeAtomic(id, normalize(p)));
+    rmSync(src, { force: true });
+    return id;
+  }
+
   private writeAtomic(id: string, p: Project): void {
     const f = this.file(id);
     const tmp = f + '.' + process.pid + '.tmp';
@@ -171,4 +200,4 @@ function normalize(p: Project): Project {
   return p;
 }
 
-export const APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+export const APP_ROOT = process.env.PHYLO_APP_ROOT || join(dirname(fileURLToPath(import.meta.url)), '..');

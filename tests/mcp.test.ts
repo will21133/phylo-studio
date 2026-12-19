@@ -18,7 +18,7 @@ before(async () => {
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
-      args: [join(ROOT, 'mcp', 'server.ts')],
+      args: [join(ROOT, 'mcp', 'main.ts')],
       env: { ...process.env, PHYLO_DATA_DIR: dir } as Record<string, string>,
       stderr: 'pipe',
     }),
@@ -115,4 +115,25 @@ test('MCP：错误信息清楚，不会崩溃', async () => {
   // 服务仍然正常
   assert.ok(!(await call('list_projects', {})).isError);
   assert.ok(existsSync(join(dir, 'projects')));
+});
+
+test('MCP：追加、修剪、距离矩阵、比较两棵树', async () => {
+  const id = (await call('create_project', { name: '新工具' })).data.id;
+  await call('import_sequences', { project_id: id, content: '>a\nACGTACGTAC\n>b\nACGTACGTAA\n>c\nACGAACGTAC\n' });
+  const ap = await call('import_sequences', { project_id: id, content: '>d\nTCGAACGTAC\n>e\nTCGAACCTAC\n', mode: 'append' });
+  assert.equal(ap.data.total_sequences, 5, ap.text);
+  assert.equal((await call('align', { project_id: id, method: 'builtin' })).data.status, '完成');
+  const tr = await call('trim_alignment', { project_id: id, max_gap_percent: 40 });
+  assert.ok(!tr.isError, tr.text);
+  const dm = await call('get_distance_matrix', { project_id: id, model: 'p' });
+  assert.ok(!dm.isError, dm.text);
+  assert.equal(dm.text.trim().split('\n').length, 6);
+  await call('build_tree', { project_id: id, method: 'nj', replicates: 0 });
+  await call('build_tree', { project_id: id, method: 'nj', model: 'p', replicates: 0 });
+  const p = await call('get_project', { project_id: id });
+  const [t1, t2] = p.data.trees;
+  const cmp = await call('compare_trees', { project_id: id, tree_a: t1.id, tree_b: t2.id });
+  assert.ok(!cmp.isError, cmp.text);
+  assert.equal(typeof cmp.data.same, 'boolean');
+  assert.ok((await call('get_distance_matrix', { project_id: id, output_path: '/tmp/x.txt' })).isError);
 });

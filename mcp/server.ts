@@ -1,5 +1,4 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { readFileSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { resolve, extname, basename } from 'node:path';
@@ -8,7 +7,6 @@ import { cladeKey } from '../core/tree.ts';
 import { keyOfNode, type RenderResult } from '../core/render.ts';
 import type { StyleCommand } from '../core/style.ts';
 import { APP_VERSION } from '../core/model.ts';
-import { Store } from '../app/store.ts';
 import { Service } from '../app/service.ts';
 import { locateMafft, locateIqtree } from '../app/engines.ts';
 
@@ -113,9 +111,10 @@ export function createMcpServer(service: Service): McpServer {
         file_path: z.string().optional().describe('本机上序列文件的路径'),
         content: z.string().optional().describe('文件内容（与 file_path 二选一）'),
         file_name: z.string().optional().describe('给数据起的名字（只用于显示）'),
+        mode: z.enum(['replace', 'append']).optional().describe('replace：替换原有序列（默认）；append：追加到原有序列后面（之后需要重新比对）'),
       },
     },
-    wrap(({ project_id, file_path, content, file_name }: { project_id: string; file_path?: string; content?: string; file_name?: string }) => {
+    wrap(({ project_id, file_path, content, file_name, mode }: { project_id: string; file_path?: string; content?: string; file_name?: string; mode?: 'replace' | 'append' }) => {
       let text = content;
       let name = file_name;
       if (file_path) {
@@ -126,8 +125,8 @@ export function createMcpServer(service: Service): McpServer {
         name = name ?? basename(p);
       }
       if (!text) throw new UserError('请提供 file_path 或 content。');
-      const r = service.importSequences(project_id, text, name ?? '导入的序列', AI);
-      return { imported: r.count, type: r.type, already_aligned: r.aligned, warnings: r.warnings, next: r.aligned ? '可以直接 build_tree。' : '下一步：align。' };
+      const r = service.importSequences(project_id, text, name ?? '导入的序列', AI, mode ?? 'replace');
+      return { total_sequences: r.count, type: r.type, already_aligned: r.aligned, warnings: r.warnings, next: r.aligned ? '可以直接 build_tree。' : '下一步：align。' };
     }),
   );
 
@@ -148,13 +147,72 @@ export function createMcpServer(service: Service): McpServer {
       inputSchema: {
         project_id: pid,
         method: z.enum(['mafft', 'builtin']).optional().describe('mafft（推荐）或 builtin'),
+        strategy: z.enum(['auto', 'linsi', 'fftns2']).optional().describe('MAFFT 策略：auto（默认）、linsi（高精度，适合几百条以内）、fftns2（快速，适合大数据）'),
         wait_seconds: z.number().optional().describe('最多等待多少秒，默认 600'),
       },
     },
-    wrap(async ({ project_id, method, wait_seconds }: { project_id: string; method?: 'mafft' | 'builtin'; wait_seconds?: number }) => {
+    wrap(async ({ project_id, method, strategy, wait_seconds }: { project_id: string; method?: 'mafft' | 'builtin'; strategy?: 'auto' | 'linsi' | 'fftns2'; wait_seconds?: number }) => {
       const m = method ?? (locateMafft() ? 'mafft' : 'builtin');
-      const j = service.startAlign(project_id, m, AI);
+      const j = service.startAlign(project_id, m, AI, strategy ?? 'auto');
       return waitAndReport(j.id, wait_seconds ?? 600);
+    }),
+  );
+
+  server.registerTool(
+    'trim_alignment',
+    {
+      title: '修剪比对',
+      description: '删除缺口比例超过阈值的列（例如 50 表示删除超过一半序列是缺口的列）。可以用 restore=true 恢复修剪前的比对。修剪后需要重新建树。',
+      inputSchema: { project_id: pid, max_gap_percent: z.number().min(0).max(99).optional(), restore: z.boolean().optional() },
+    },
+    wrap(({ project_id, max_gap_percent, restore }: { project_id: string; max_gap_percent?: number; restore?: boolean }) => {
+      if (restore) service.restoreAlignment(project_id, AI);
+      else service.trimAlignment(project_id, max_gap_percent ?? 50, AI);
+      return { done: true, alignment: service.summary(project_id).alignment };
+    }),
+  );
+
+  server.registerTool(
+    'get_distance_matrix',
+    {
+      title: '距离矩阵',
+      description: '计算比对后序列两两之间的进化距离。model：p / jc69 / k2p（DNA），p / poisson（蛋白质）。返回 CSV 文本；序列很多时可以给 output_path 保存为 .csv 文件。',
+      inputSchema: {
+        project_id: pid,
+        model: z.enum(['p', 'jc69', 'k2p', 'poisson']).optional(),
+        gaps: z.enum(['pairwise', 'complete']).optional(),
+        output_path: z.string().optional().describe('保存路径，以 .csv 结尾'),
+        overwrite: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false },
+    },
+    wrap(({ project_id, model, gaps, output_path, overwrite }: { project_id: string; model?: any; gaps?: any; output_path?: string; overwrite?: boolean }) => {
+      const p = service.store.read(project_id);
+      const m = model ?? (p.dataset?.type === 'protein' ? 'poisson' : 'k2p');
+      const csv = service.distancesCsv(project_id, m, gaps ?? 'pairwise');
+      if (!output_path) {
+        if (csv.length > 200_000) throw new UserError('矩阵太大，请提供 output_path 保存为文件。');
+        return csv;
+      }
+      const out = resolve(output_path);
+      if (extname(out).toLowerCase() !== '.csv') throw new UserError('文件名必须以 .csv 结尾。');
+      if (existsSync(out) && !overwrite) throw new UserError('文件已存在。如需覆盖，请设置 overwrite=true。');
+      writeFileSync(out, csv);
+      return { saved: out };
+    }),
+  );
+
+  server.registerTool(
+    'compare_trees',
+    {
+      title: '比较两棵树',
+      description: '比较项目里的两棵树（用 get_project 查看树的编号）：拓扑是否相同、Robinson–Foulds 距离、各自独有的分组。只是画法或旋转不同的树会被判为相同。',
+      inputSchema: { project_id: pid, tree_a: z.string(), tree_b: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    wrap(({ project_id, tree_a, tree_b }: { project_id: string; tree_a: string; tree_b: string }) => {
+      const r = service.compare(project_id, tree_a, tree_b);
+      return { ...r, cladesOnlyInA: r.cladesOnlyInA.slice(0, 30), cladesOnlyInB: r.cladesOnlyInB.slice(0, 30) };
     }),
   );
 
@@ -398,16 +456,3 @@ export function createMcpServer(service: Service): McpServer {
   return server;
 }
 
-const entry = process.argv[1] ?? '';
-if (entry.endsWith('mcp/server.ts') || entry.endsWith('mcp/server.js')) {
-  const service = new Service(new Store());
-  const server = createMcpServer(service);
-  await server.connect(new StdioServerTransport());
-  const stop = () => {
-    service.jobs.cancelAll();
-    process.exit(0);
-  };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
-  process.stdin.on('close', stop);
-}
