@@ -1,4 +1,4 @@
-// 第 3 轮复查：撤销“恢复默认样式”时恢复用户选的根；MEGA 推断的匹配字符“.”出现在第一条序列时按缺口处理
+// 第 3 轮复查：撤销“恢复默认样式”时恢复用户选的根；MEGA 推断的匹配字符“.”出现在第一条序列时按缺口处理；名字中间的撇号
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { Store } from '../app/store.ts';
 import { Service } from '../app/service.ts';
 import { parseSequenceFile } from '../core/seqio.ts';
+import { parseTreeFile } from '../core/treeimport.ts';
+import { leafNames } from '../core/tree.ts';
 
 let dir: string;
 let svc: Service;
@@ -85,4 +87,18 @@ test('MEGA：第一条序列没有“.”时，“.”仍按“与第一条序�
 
 test('MEGA：明确声明 Identical=. 而第一条序列含“.”时仍然报错', () => {
   assert.throws(() => parseSequenceFile('#mega\n!Format DataType=Nucleotide Identical=.;\n#a ACGT.ACGT\n#b ACGTTACGT\n'), /匹配字符/);
+});
+
+test('树文件：名字中间的撇号（不加引号）是名字的一部分，不会吞掉后面的分号', () => {
+  const r = parseTreeFile("(A,St_John's_wort,C);");
+  assert.deepEqual(leafNames(r.tree), ['A', "St_John's_wort", 'C']);
+  assert.deepEqual(r.notes, []);
+  const two = parseTreeFile("(A,O'Brien,C);\n(A,C,O'Brien);");
+  assert.deepEqual(leafNames(two.tree), ['A', "O'Brien", 'C']);
+  assert.equal(two.notes.length, 1);
+  // 名字开头的引号仍按引号处理（含分号、方括号）
+  assert.deepEqual(leafNames(parseTreeFile("('x;[y]',B,C);").tree), ['x;[y]', 'B', 'C']);
+  // NEXUS 中同样处理
+  const nex = parseTreeFile("#NEXUS\nbegin trees;\ntree t1 = (A,St_John's_wort,C);\nend;");
+  assert.deepEqual(leafNames(nex.tree), ['A', "St_John's_wort", 'C']);
 });

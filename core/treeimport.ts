@@ -10,6 +10,9 @@ export interface SupportSet {
 
 // ---------------- 文件读取（Newick / NEXUS） ----------------
 
+/** 引号只在名字开头才算引号（与 parseNewick 一致）；名字中间的撇号（如 St_John's_wort）是名字的一部分 */
+const opensQuote = (ch: string, prev: string | undefined) => (ch === "'" || ch === '"') && (prev === undefined || /[\s(),:;=\]]/.test(prev));
+
 /** 按分号切分语句（忽略引号和方括号注释里的分号）。返回的语句不含结尾分号。 */
 function splitStatements(text: string): string[] {
   const out: string[] = [];
@@ -33,7 +36,7 @@ function splitStatements(text: string): string[] {
       else if (ch === ']') depth--;
       continue;
     }
-    if (ch === "'" || ch === '"') q = ch;
+    if (opensQuote(ch, text[i - 1])) q = ch;
     else if (ch === '[') depth++;
     else if (ch === ';') {
       out.push(cur);
@@ -64,7 +67,7 @@ function stripComments(s: string): string {
       else if (ch === ']') depth--;
     } else if (ch === '[') depth++;
     else {
-      if (ch === "'" || ch === '"') q = ch;
+      if (opensQuote(ch, s[i - 1])) q = ch;
       out += ch;
     }
   }
@@ -165,7 +168,7 @@ export function parseTreeFile(input: string): ParsedTreeFile {
         } else if (depth) {
           if (ch === '[') depth++;
           else if (ch === ']') depth--;
-        } else if (ch === "'" || ch === '"') q = ch;
+        } else if (opensQuote(ch, st[k - 1])) q = ch;
         else if (ch === '[') depth++;
         else if (ch === '=') {
           eq = k;
