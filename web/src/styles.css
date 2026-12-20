@@ -186,10 +186,10 @@ select.input { padding-right: 6px; }
 .ws-left { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .ws-name { border: none; background: none; font-weight: 600; font-size: 13.5px; padding: 4px 8px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; min-width: 0; }
 .ws-name:hover { background: var(--hover); }
-.ws-tabs { display: flex; align-items: center; gap: 2px; }
-.ws-tab-wrap { display: flex; align-items: center; gap: 2px; }
+.ws-tabs { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; white-space: nowrap; }
+.ws-tab-wrap { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .ws-tab-sep { color: var(--line-strong); }
-.ws-tab { display: inline-flex; align-items: center; gap: 6px; height: 46px; padding: 0 14px; border: none; border-bottom: 2px solid transparent; background: none; cursor: pointer; color: var(--muted); font-weight: 500; }
+.ws-tab { display: inline-flex; align-items: center; gap: 6px; height: 46px; padding: 0 14px; border: none; border-bottom: 2px solid transparent; background: none; cursor: pointer; color: var(--muted); font-weight: 500; white-space: nowrap; flex-shrink: 0; }
 .ws-tab:hover { color: var(--text); }
 .ws-tab.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .ws-tab-dot { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--line-strong); flex-shrink: 0; }
@@ -197,7 +197,8 @@ select.input { padding-right: 6px; }
 .ws-tab.warn .ws-tab-dot { background: #f59e0b; border-color: #f59e0b; }
 .ws-tab-meta { font-size: 12px; color: var(--muted); font-weight: normal; font-variant-numeric: tabular-nums; }
 .ws-tab.warn .ws-tab-meta { color: var(--warn); }
-.ws-right { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.ws-right { display: flex; align-items: center; justify-content: flex-end; gap: 4px; white-space: nowrap; }
+.ws-right > * { flex-shrink: 0; }
 .ws-right .btn-primary { margin: 0 4px 0 8px; }
 .workspace-body { flex: 1; display: flex; min-height: 0; }
 .center { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -206,10 +207,13 @@ select.input { padding-right: 6px; }
 
 /* ---------- 状态栏 ---------- */
 .statusbar { height: 24px; flex-shrink: 0; display: flex; align-items: center; gap: 16px; padding: 0 14px; background: var(--sunken); border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+/* 窄窗口：右侧的序列数 / 引擎版本先让出空间；任务说明至少保留约 120px（超出用省略号），进度条再缩短 */
+.statusbar > span:not(.status-job):not(.spacer) { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex-shrink: 50; }
 .status-job { display: flex; align-items: center; gap: 10px; color: var(--text); min-width: 0; flex: 1 1 auto; overflow: hidden; }
-.status-job > *:not(.ellipsis) { flex-shrink: 0; }
-@media (max-width: 1100px) { .status-progress { width: 70px; } }
-.status-progress { width: 140px; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; flex-shrink: 0; }
+.status-job > * { flex-shrink: 0; }
+.status-job > .status-text { flex: 1 0 120px; max-width: max-content; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-progress { flex: 0 1 140px; min-width: 40px; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.status-job > .status-progress { flex-shrink: 1; }
 .status-progress span { display: block; height: 100%; background: var(--accent); transition: width .3s; }
 .status-cancel { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 5px; font-size: 12px; padding: 0 8px; height: 20px; cursor: pointer; }
 .status-cancel:hover { background: var(--hover); }
@@ -337,7 +341,8 @@ select.input { padding-right: 6px; }
 .diff-item.on { background: #fde68a; }
 
 @media (max-width: 1100px) {
-  .ws-head { grid-template-columns: auto 1fr auto; }
+  /* 项目名称先截断（省略号），步骤标签和右侧按钮保持一行 */
+  .ws-head { grid-template-columns: minmax(0, max-content) auto 1fr; }
   .ws-tab { padding: 0 10px; }
   .ws-tab-meta { display: none; }
 }
@@ -370,3 +375,8 @@ select.input { padding-right: 6px; }
 .ncbi-hits table { table-layout: fixed; }
 .ncbi-hits td.ellipsis { max-width: 0; }
 .grid-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.rename-preview { margin-top: 12px; height: 240px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.rename-preview table { table-layout: fixed; }
+.rename-preview td { white-space: nowrap; }
+.rename-preview td.ellipsis { max-width: 0; }
+.rename-preview-msg { padding: 10px; }

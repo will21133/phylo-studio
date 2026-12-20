@@ -470,7 +470,7 @@ export function createMcpServer(service: Service): McpServer {
   styleTool(
     'set_display',
     '显示设置',
-    '修改树图的显示设置。可选项：layout(rectangular|circular)、branchLengths(scaled|cladogram)、ladderize(none|up|down)、showSupport、supportThreshold(0-100)、showBranchLengths、showScale、italic（学名斜体）、fontSize(6-48)、lineWidth(0.25-10)、width(100-4000)、rowHeight(6-80)、legend（注释图例）。',
+    '修改树图的显示设置。可选项：layout(rectangular|circular)、branchLengths(scaled|cladogram)、ladderize(none|up|down)、showSupport、supportThreshold(0-100)、showBranchLengths、showScale、italic（学名斜体）、fontSize(6-48)、lineWidth(0.25-10)、width(100-4000)、rowHeight(6-80)、maxLabelLength（物种名最长显示字符数，0 表示不限，默认 60）、legend（注释图例）。',
     {
       options: z
         .object({
@@ -486,13 +486,14 @@ export function createMcpServer(service: Service): McpServer {
           lineWidth: z.number().optional(),
           width: z.number().optional(),
           rowHeight: z.number().optional(),
+          maxLabelLength: z.number().optional(),
           legend: z.boolean().optional(),
         })
         .passthrough()
         .describe('要修改的设置'),
     },
     (a) => {
-      const KNOWN = ['layout', 'branchLengths', 'ladderize', 'showSupport', 'supportThreshold', 'showBranchLengths', 'showScale', 'italic', 'fontSize', 'lineWidth', 'width', 'rowHeight', 'legend'];
+      const KNOWN = ['layout', 'branchLengths', 'ladderize', 'showSupport', 'supportThreshold', 'showBranchLengths', 'showScale', 'italic', 'fontSize', 'lineWidth', 'width', 'rowHeight', 'maxLabelLength', 'legend'];
       const unknown = Object.keys(a.options ?? {}).filter((k) => !KNOWN.includes(k));
       if (unknown.length) throw new UserError(`不认识的设置项：${unknown.join('、')}。可用的设置项：${KNOWN.join('、')}（注意大小写，如 fontSize）。`);
       const cmds: StyleCommand[] = Object.entries(a.options ?? {})

@@ -285,12 +285,18 @@ export function MenuList({ items, onClose }: { items: MenuItem[]; onClose: () =>
   );
 }
 
-export function useContextMenu() {
-  const [state, setState] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+/**
+ * 弹出菜单（声明式）：items 每次渲染都重新传入，所以菜单打开期间状态变化（例如后台任务结束）
+ * 时，菜单项的可用 / 禁用会立即更新，不必关掉重开。
+ */
+export function PopupMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  useLayoutEffect(() => {
+    closeRef.current = onClose;
+  });
   useEffect(() => {
-    if (!state) return;
-    const close = () => setState(null);
+    const close = () => closeRef.current();
     const key = (e: KeyboardEvent) => e.key === 'Escape' && close();
     window.addEventListener('mousedown', close);
     window.addEventListener('blur', close);
@@ -302,24 +308,31 @@ export function useContextMenu() {
       window.removeEventListener('keydown', key);
       window.removeEventListener('resize', close);
     };
-  }, [state]);
+  }, []);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el || !state) return;
+    if (!el) return;
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
     const r = el.getBoundingClientRect();
     if (r.right > window.innerWidth - 4) el.style.left = `${Math.max(4, window.innerWidth - r.width - 4)}px`;
     if (r.bottom > window.innerHeight - 4) el.style.top = `${Math.max(4, window.innerHeight - r.height - 4)}px`;
-  }, [state]);
+  }, [x, y, items.length]);
+  return (
+    <div ref={ref} className="ctx" style={{ left: x, top: y }}>
+      <MenuList items={items} onClose={() => closeRef.current()} />
+    </div>
+  );
+}
+
+export function useContextMenu() {
+  const [state, setState] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const open = (e: { clientX: number; clientY: number; preventDefault: () => void; stopPropagation?: () => void }, items: MenuItem[]) => {
     e.preventDefault();
     e.stopPropagation?.();
     setState({ x: e.clientX, y: e.clientY, items });
   };
-  const node = state ? (
-    <div ref={ref} className="ctx" style={{ left: state.x, top: state.y }}>
-      <MenuList items={state.items} onClose={() => setState(null)} />
-    </div>
-  ) : null;
+  const node = state ? <PopupMenu x={state.x} y={state.y} items={state.items} onClose={() => setState(null)} /> : null;
   return { open, node };
 }
 
