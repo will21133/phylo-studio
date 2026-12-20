@@ -365,7 +365,9 @@ select.input { padding-right: 6px; }
 
 /* 窄窗口下工具条不换行：标题和按钮保持一行，只有说明文字被截断 */
 .view-head > *, .subbar > * { flex-shrink: 0; white-space: nowrap; }
-.view-head > .view-meta { flex-shrink: 1; min-width: 0; }
+.view-head > .view-meta { flex-shrink: 1; min-width: 60px; }
+.view-head > .input-icon { flex: 0 2 200px; min-width: 90px; }
+.view-head > .input-icon .input { width: 100%; }
 .check { white-space: nowrap; }
 .ncbi-hits { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
 .ncbi-hits tr.muted-row td { color: var(--muted); }
