@@ -164,16 +164,17 @@ export function createMcpServer(service: Service): McpServer {
     {
       title: '导入序列',
       description:
-        '导入序列文件（FASTA、PHYLIP、NEXUS、MEGA .meg）。可以给本机文件路径 file_path，或直接给文件内容 content。会替换项目里原有的序列。如果所有序列长度相同，会当作已比对的数据。',
+        '导入序列文件（FASTA、PHYLIP、NEXUS、MEGA .meg）。可以给本机文件路径 file_path，或直接给文件内容 content。会替换项目里原有的序列。如果所有序列长度相同，会当作已比对的数据。数据类型默认自动判断，可用 data_type 指定。',
       inputSchema: {
         project_id: pid,
         file_path: z.string().optional().describe('本机上序列文件的路径'),
         content: z.string().optional().describe('文件内容（与 file_path 二选一）'),
         file_name: z.string().optional().describe('给数据起的名字（只用于显示）'),
         mode: z.enum(['replace', 'append']).optional().describe('replace：替换原有序列（默认）；append：追加到原有序列后面（之后需要重新比对）'),
+        data_type: z.enum(['dna', 'protein']).optional().describe('数据类型：dna 或 protein。不填则自动判断'),
       },
     },
-    wrap(({ project_id, file_path, content, file_name, mode }: { project_id: string; file_path?: string; content?: string; file_name?: string; mode?: 'replace' | 'append' }) => {
+    wrap(({ project_id, file_path, content, file_name, mode, data_type }: { project_id: string; file_path?: string; content?: string; file_name?: string; mode?: 'replace' | 'append'; data_type?: 'dna' | 'protein' }) => {
       let text = content;
       let name = file_name;
       if (file_path) {
@@ -184,8 +185,22 @@ export function createMcpServer(service: Service): McpServer {
         name = name ?? basename(p);
       }
       if (!text) throw new UserError('请提供 file_path 或 content。');
-      const r = service.importSequences(project_id, text, name ?? '导入的序列', AI, mode ?? 'replace');
+      const r = service.importSequences(project_id, text, name ?? '导入的序列', AI, mode ?? 'replace', false, data_type);
       return { total_sequences: r.count, type: r.type, already_aligned: r.aligned, warnings: r.warnings, next: r.count < 3 ? '建树至少需要 3 条序列，请继续导入（mode=append）。' : r.aligned ? '可以直接 build_tree。' : '下一步：align。' };
+    }),
+  );
+
+  server.registerTool(
+    'set_data_type',
+    {
+      title: '修改数据类型',
+      description:
+        '把项目序列的数据类型改为 DNA 或蛋白质（自动判断有误时使用）。由 MAFFT 或内置方法得到的比对会被清除，需要重新比对；按原类型建的树会标记为过期。',
+      inputSchema: { project_id: pid, data_type: z.enum(['dna', 'protein']).describe('dna 或 protein') },
+    },
+    wrap(({ project_id, data_type }: { project_id: string; data_type: 'dna' | 'protein' }) => {
+      const r = service.setDataType(project_id, data_type, AI);
+      return { type: r.type, changed: r.changed, next: !r.changed ? '数据类型没有变化。' : r.realign ? '下一步：align。' : '比对保留；可以 build_tree。' };
     }),
   );
 
