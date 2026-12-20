@@ -25,6 +25,8 @@ export interface TreeStyle {
   lineWidth: number;
   width: number;
   rowHeight: number;
+  /** 物种名最长显示的字符数，超出部分在图上以“…”代替（0 表示不限）。完整名称仍在选中面板和提示里显示。 */
+  maxLabelLength: number;
   /** 按注释表的某一列给物种上色；target=both 时同组的分支也一起上色 */
   colorBy: { column: string; target: 'label' | 'both' } | null;
   /** 物种名右侧显示的色带（注释表的列名） */
@@ -56,6 +58,7 @@ export function defaultStyle(): TreeStyle {
     lineWidth: 1.5,
     width: 520,
     rowHeight: 22,
+    maxLabelLength: 60,
     colorBy: null,
     strips: [],
     legend: true,
@@ -92,6 +95,7 @@ export type OptionKey =
   | 'lineWidth'
   | 'width'
   | 'rowHeight'
+  | 'maxLabelLength'
   | 'legend';
 
 const OPTION_RULES: Record<OptionKey, (v: unknown) => boolean> = {
@@ -107,6 +111,7 @@ const OPTION_RULES: Record<OptionKey, (v: unknown) => boolean> = {
   lineWidth: (v) => typeof v === 'number' && v >= 0.25 && v <= 10,
   width: (v) => typeof v === 'number' && v >= 100 && v <= 4000,
   rowHeight: (v) => typeof v === 'number' && v >= 6 && v <= 80,
+  maxLabelLength: (v) => typeof v === 'number' && Number.isInteger(v) && (v === 0 || (v >= 10 && v <= 500)),
   legend: (v) => typeof v === 'boolean',
 };
 
@@ -119,6 +124,7 @@ const OPTION_HINT: Partial<Record<OptionKey, string>> = {
   lineWidth: '0.25–10 的数字',
   width: '100–4000 的数字',
   rowHeight: '6–80 的数字',
+  maxLabelLength: '0（不限）或 10–500 的整数',
 };
 for (const k of ['showSupport', 'showBranchLengths', 'showScale', 'italic', 'legend'] as OptionKey[]) OPTION_HINT[k] = 'true 或 false';
 

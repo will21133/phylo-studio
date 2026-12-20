@@ -330,7 +330,10 @@ export class Service {
     const q = data?.format === 'phylo-studio-project' ? data.project : null;
     if (!q || typeof q !== 'object') throw new UserError('这个文件不是 Phylo Studio 项目文件。');
     const warnings: string[] = [];
-    const p = this.createProject(typeof q.name === 'string' && q.name.trim() ? q.name.slice(0, 100) + '（导入）' : '导入的项目', source);
+    // 只有和已有项目重名时才加“（导入）”，避免名称无谓变长
+    const base = typeof q.name === 'string' && q.name.trim() ? q.name.trim().slice(0, 100) : '导入的项目';
+    const taken = new Set(this.store.list().map((x) => x.name));
+    const p = this.createProject(taken.has(base) ? base + '（导入）' : base, source);
     const isSeqs = (x: any) => Array.isArray(x) && x.every((s: any) => s && typeof s.name === 'string' && typeof s.seq === 'string' && /^[A-Za-z\-?*.]*$/.test(s.seq));
     return this.store.update(p.id, (t) => {
       if (q.dataset && isSeqs(q.dataset.sequences) && (q.dataset.type === 'dna' || q.dataset.type === 'protein')) {
@@ -607,8 +610,9 @@ export class Service {
 
     const save = (r: { newick: string; supports: Record<string, number>; warnings: string[]; sitesUsed?: number; bestModel?: string; logLikelihood?: number; engineVersion?: string | null }) => {
       this.store.update(id, (q) => {
-        const n = q.trees.filter((t) => t.source === 'built').length + 1;
-        const label = P.method === 'iqtree' ? `最大似然树 #${n}` : `NJ 树 #${n}`;
+        // 在结果写回时按现有的同类树编号（取消或失败的任务不占编号；NJ 和 ML 各自编号）
+        const prefix = P.method === 'iqtree' ? '最大似然树' : 'NJ 树';
+        const label = `${prefix} #${nextTreeNumber(q.trees, prefix)}`;
         const rec: TreeRecord = {
           id: newId('t'),
           name: label,
@@ -859,6 +863,17 @@ export class Service {
   async engines() {
     return detectEngines();
   }
+}
+
+/** 同类树的下一个编号：现有“前缀 #n”中最大的 n 加 1 */
+export function nextTreeNumber(trees: { name: string }[], prefix: string): number {
+  let max = 0;
+  for (const t of trees) {
+    if (!t.name.startsWith(prefix + ' #')) continue;
+    const n = Number(t.name.slice(prefix.length + 2));
+    if (Number.isInteger(n) && n > max) max = n;
+  }
+  return max + 1;
 }
 
 function addTree(p: Project, rec: TreeRecord) {

@@ -136,6 +136,14 @@ export function italicSpan(label: string): [string, string, string] {
   return ['', label, ''];
 }
 
+/** 物种名最长显示 max 个字符（按字符计，不拆开汉字或表情），超出部分用“…”代替；max 为 0 或未设置时不截断。 */
+export function clipLabel(label: string, max: number | undefined): string {
+  if (!max || max <= 0) return label;
+  const chars = Array.from(label);
+  if (chars.length <= max) return label;
+  return chars.slice(0, Math.max(1, max - 1)).join('').trimEnd() + '…';
+}
+
 function labelMarkup(label: string, italic: boolean): string {
   if (!italic) return xmlEscape(label);
   const [a, it, b] = italicSpan(label);
@@ -526,12 +534,14 @@ export function renderTree(
           if (opts.interactive) parts.push(`<path d="M${fmt(x)},${fmt(y)}L${fmt(tipX)},${fmt(y - h)}V${fmt(y + h)}Z" class="ps-hit" data-id="${id}" fill="transparent"/>`);
           tx = tipX + 5;
         }
-        const label = labelOf(w);
+        const full = labelOf(w);
+        const label = clipLabel(full, style.maxLabelLength);
+        const titleTag = opts.interactive && label !== full ? `<title>${xmlEscape(full)}</title>` : '';
         const cls = opts.interactive ? ` class="ps-label${sel === id || selected ? ' ps-selected' : ''}" data-id="${id}"` : '';
         if (selected && opts.interactive) {
           under.push(`<rect x="${fmt(tx - 2)}" y="${fmt(y - fs * 0.7)}" width="${fmt(textWidth(label, fs) + 4)}" height="${fmt(fs * 1.4)}" rx="3" fill="#3B82F6" fill-opacity="0.15"/>`);
         }
-        parts.push(`<text x="${fmt(tx)}" y="${fmt(y)}" dy="0.35em" ${textStyle} fill="${lc(w) ?? '#111111'}"${cls}>${labelMarkup(label, style.italic && !w.collapsed)}</text>`);
+        parts.push(`<text x="${fmt(tx)}" y="${fmt(y)}" dy="0.35em" ${textStyle} fill="${lc(w) ?? '#111111'}"${cls}>${titleTag}${labelMarkup(label, style.italic && !w.collapsed)}</text>`);
         grow(tx + textWidth(label, fs), y + fs);
       }
       grow(x, y);
@@ -643,13 +653,15 @@ export function renderTree(
           if (opts.interactive) parts.push(`<path d="${d}" class="ps-hit" data-id="${id}" fill="transparent"/>`);
           lr = tip + 5;
         }
-        const label = labelOf(w);
+        const full = labelOf(w);
+        const label = clipLabel(full, style.maxLabelLength);
+        const titleTag = opts.interactive && label !== full ? `<title>${xmlEscape(full)}</title>` : '';
         const [lx, ly] = pt(lr, a);
         let deg = (a * 180) / Math.PI;
         const left = Math.cos(a) < 0;
         if (left) deg += 180;
         const cls = opts.interactive ? ` class="ps-label${sel === id || selected ? ' ps-selected' : ''}" data-id="${id}"` : '';
-        parts.push(`<text x="${fmt(lx)}" y="${fmt(ly)}" dy="0.35em" ${textStyle} fill="${lc(w) ?? '#111111'}" text-anchor="${left ? 'end' : 'start'}" transform="rotate(${fmt(deg)} ${fmt(lx)} ${fmt(ly)})"${cls}>${labelMarkup(label, style.italic && !w.collapsed)}</text>`);
+        parts.push(`<text x="${fmt(lx)}" y="${fmt(ly)}" dy="0.35em" ${textStyle} fill="${lc(w) ?? '#111111'}" text-anchor="${left ? 'end' : 'start'}" transform="rotate(${fmt(deg)} ${fmt(lx)} ${fmt(ly)})"${cls}>${titleTag}${labelMarkup(label, style.italic && !w.collapsed)}</text>`);
         const [ex, ey] = pt(lr + textWidth(label, fs), a);
         maxLabelR = Math.max(maxLabelR, lr + textWidth(label, fs));
         grow(ex, ey);

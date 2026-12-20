@@ -9,6 +9,7 @@ import {
   useToast,
   useSaver,
   useContextMenu,
+  PopupMenu,
   usePref,
   registerCommands,
   runCommand,
@@ -22,6 +23,7 @@ import { Icon } from './icons.tsx';
 import { AlignmentView } from './AlignmentView.tsx';
 import { TreeView } from './TreeView.tsx';
 import { CompareView } from './CompareView.tsx';
+import { createSerialQueue, estimateRemainingMs, formatRemaining, isNothingToUndo } from './uiLogic.ts';
 
 export type View = 'sequences' | 'alignment' | 'distances' | 'tree' | 'compare' | 'methods' | 'history';
 
@@ -59,6 +61,21 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
       setError(e.message);
     }
   }, [id]);
+
+  // 撤销 / 重做按顺序逐个发给服务器；快速连按不会丢失，也不依赖界面上一次刷新时的 canUndo / canRedo
+  const history = useMemo(() => createSerialQueue(), []);
+  const stepHistory = useCallback(
+    (op: 'undo' | 'redo') =>
+      history
+        .run(() => (op === 'undo' ? api.undo(id) : api.redo(id)))
+        .catch((e) => {
+          if (!isNothingToUndo(e)) toast.error(e);
+        })
+        .then(() => {
+          if (history.pending === 0) return reload();
+        }),
+    [history, id, reload],
+  );
 
   // 轮询：文件有变化（包括 AI 通过 MCP 做的修改）就刷新；跟踪后台任务
   useEffect(() => {
@@ -176,8 +193,8 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
       exportNewick: activeTree ? () => api.newick(s.id, false).then((t) => save(`${safeFileName(s.name)}.nwk`, t)).catch(toast.error) : undefined,
       exportAlignment: s.alignment ? () => api.alignmentFasta(s.id).then((t) => save(`${safeFileName(s.name)}_比对.fasta`, t)).catch(toast.error) : undefined,
       exportProject: () => api.exportProject(s.id).then((t) => save(`${safeFileName(s.name)}.phylo`, t, 'application/json')).catch(toast.error),
-      undo: s.canUndo ? () => api.undo(s.id).then(reload, toast.error) : undefined,
-      redo: s.canRedo ? () => api.redo(s.id).then(reload, toast.error) : undefined,
+      undo: () => void stepHistory('undo'),
+      redo: () => void stepHistory('redo'),
       viewSequences: () => onView('sequences'),
       viewAlignment: () => onView('alignment'),
       viewDistances: hasAln ? () => onView('distances') : undefined,
@@ -191,7 +208,7 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
       },
       closeProject: () => (location.hash = '#/'),
     });
-  }, [s, busy, hasAln, activeTree, onView]);
+  }, [s, busy, hasAln, activeTree, onView, stepHistory]);
 
   if (error && !s) {
     return (
@@ -289,7 +306,8 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
 // ---------------- 顶部栏 ----------------
 
 function Header({ s, view, onView, busy, onRename }: { s: Summary; view: View; onView: (v: View) => void; busy: boolean; onRename: () => void }) {
-  const ctx = useContextMenu();
+  // 菜单项每次渲染都按当前状态重新计算（任务开始 / 结束时，打开着的菜单也会跟着更新）
+  const [moreAt, setMoreAt] = useState<{ x: number; y: number } | null>(null);
   const a = s.alignment;
   const hasAln = !!a && !a.stale;
   const tab = view === 'sequences' ? 'seq' : view === 'alignment' || view === 'distances' ? 'aln' : view === 'tree' || view === 'compare' ? 'tree' : 'out';
@@ -335,7 +353,7 @@ function Header({ s, view, onView, busy, onRename }: { s: Summary; view: View; o
         <button className="icon-btn" title="所有项目" aria-label="所有项目" onClick={() => (location.hash = '#/')}>
           <Icon name="back" />
         </button>
-        <button className="ws-name" title="重命名项目" onClick={onRename}>
+        <button className="ws-name" title={`${s.name}（点击重命名）`} aria-label="重命名项目" onClick={onRename}>
           {s.name}
         </button>
       </div>
@@ -366,15 +384,17 @@ function Header({ s, view, onView, busy, onRename }: { s: Summary; view: View; o
           className="icon-btn"
           title="更多"
           aria-label="更多"
+          onMouseDown={(e) => moreAt && e.stopPropagation()}
           onClick={(e) => {
+            if (moreAt) return setMoreAt(null);
             const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-            ctx.open({ clientX: r.right - 240, clientY: r.bottom + 4, preventDefault: () => {} }, more);
+            setMoreAt({ x: r.right - 240, y: r.bottom + 4 });
           }}
         >
           <Icon name="more" />
         </button>
       </div>
-      {ctx.node}
+      {moreAt && <PopupMenu x={moreAt.x} y={moreAt.y} items={more} onClose={() => setMoreAt(null)} />}
     </header>
   );
 }
@@ -389,19 +409,26 @@ function StatusBar({ s, job, info }: { s: Summary; job: Job | null; info: Info |
     const t = setInterval(() => tick((x) => x + 1), 1000);
     return () => clearInterval(t);
   }, [job]);
+  const elapsed = job?.startedAt ? Date.now() - new Date(job.startedAt).getTime() : null;
+  const remain = job && elapsed !== null ? estimateRemainingMs(job.progress, elapsed) : null;
   return (
     <footer className="statusbar">
       {job ? (
         <span className="status-job">
           <span className="spinner" />
-          <span className="ellipsis" title={`${job.title}：${job.message}`}>
+          <span className="status-text" title={`${job.title}：${job.message}`}>
             {job.title}：{job.message}
           </span>
           <span className="status-progress">
             <span style={{ width: `${Math.max(3, job.progress * 100)}%` }} />
           </span>
           <span>{Math.round(job.progress * 100)}%</span>
-          {job.startedAt && <span className="muted">已用 {formatDuration(Date.now() - new Date(job.startedAt).getTime())}</span>}
+          {elapsed !== null && (
+            <span className="muted">
+              已用 {formatDuration(elapsed)}
+              {remain !== null && `，${formatRemaining(remain)}`}
+            </span>
+          )}
           <button className="status-cancel" onClick={() => api.cancel(job.id).then(() => toast.info('已取消'), toast.error)}>
             取消
           </button>
@@ -1413,10 +1440,13 @@ function RenameDialog({ s, onClose, reload }: { s: Summary; onClose: () => void;
           </label>
         )}
       </div>
-      {err && <div className="warn small" style={{ marginTop: 10 }}>{err}</div>}
-      {prev && (
-        <div className="ncbi-hits" style={{ marginTop: 12 }}>
-          {prev.changes.length ? (
+      {/* 预览区域高度固定：预览异步加载时对话框不会变高，“应用”按钮不会被挤走 */}
+      <div className="rename-preview">
+        {err ? (
+          <div className="warn small rename-preview-msg">{err}</div>
+        ) : !prev ? (
+          <div className="muted small rename-preview-msg">{(kind === 'replace' && !find) || (kind === 'table' && !table.trim()) ? '填写后在这里预览改名结果。' : '正在生成预览…'}</div>
+        ) : prev.changes.length ? (
             <table className="grid-table">
               <thead>
                 <tr>
@@ -1427,17 +1457,16 @@ function RenameDialog({ s, onClose, reload }: { s: Summary; onClose: () => void;
               <tbody>
                 {prev.changes.slice(0, 200).map((c) => (
                   <tr key={c.name}>
-                    <td className="ellipsis">{c.from}</td>
-                    <td className="ellipsis">{c.to}</td>
+                    <td className="ellipsis" title={c.from}>{c.from}</td>
+                    <td className="ellipsis" title={c.to}>{c.to}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          ) : (
-            <div className="muted small" style={{ padding: 10 }}>没有名称会改变。</div>
-          )}
-        </div>
-      )}
+        ) : (
+          <div className="muted small rename-preview-msg">没有名称会改变。</div>
+        )}
+      </div>
       <div className="muted small" style={{ marginTop: 10 }}>只改图上显示的名称，原始序列名不变，随时可以撤销。</div>
     </Modal>
   );

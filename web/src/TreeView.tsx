@@ -507,7 +507,7 @@ function SelectionPanel({ r, n, style, run, onClose, onOutgroup }: { r: Rendered
   return (
     <div className="insp-section insp-selection">
       <div className="insp-sel-head">
-        <span className="insp-sel-title">{leaf ? n.label : n.isRoot ? '根' : `分支 · ${names.length} 个物种`}</span>
+        <span className="insp-sel-title" title={leaf ? n.label : undefined}>{leaf ? n.label : n.isRoot ? '根' : `分支 · ${names.length} 个物种`}</span>
         <button className="icon-btn" onClick={onClose} aria-label="取消选择" title="取消选择（Esc）">
           <Icon name="close" size={12} />
         </button>
@@ -697,6 +697,17 @@ function DisplayPanel({ style, run, rootNote, tree, taxa }: { style: TreeStyle; 
         <label className="check">
           <input type="checkbox" checked={style.italic} onChange={(e) => set('italic', e.target.checked)} /> 物种名斜体
         </label>
+        <Row label="名称长度">
+          <select className="input input-small" title="物种名最长显示的字符数，超出部分以“…”代替；完整名称在选中后显示" value={style.maxLabelLength} onChange={(e) => set('maxLabelLength', Number(e.target.value))}>
+            {[...new Set([30, 40, 60, 80, 120, 200, style.maxLabelLength])]
+              .filter((n) => n > 0)
+              .sort((a, b) => a - b)
+              .map((n) => (
+                <option key={n} value={n}>最多 {n} 字</option>
+              ))}
+            <option value={0}>不限</option>
+          </select>
+        </Row>
       </Section>
       <Section title="尺寸">
         <Row label="字号"><Slider value={style.fontSize} min={6} max={32} step={1} unit="px" onCommit={(v) => set('fontSize', v)} /></Row>
