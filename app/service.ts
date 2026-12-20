@@ -2,6 +2,7 @@ import { UserError, hashString, newId } from '../core/util.ts';
 import { parseSequenceFile, toFasta, alignmentStats, type Seq } from '../core/seqio.ts';
 import { parseNewick, toNewick, leafNames, collectSplits, compareTrees } from '../core/tree.ts';
 import { trimGappyColumns } from '../core/trim.ts';
+import { parseAccessions, fetchNcbi, recordsToFasta, MAX_ACCESSIONS, type NcbiDb, type NameStyle, type NcbiRecord } from '../core/ncbi.ts';
 import { buildMetaTable, matchMeta, columnScale } from '../core/annotate.ts';
 import { encode, baseWeights, distanceMatrix, type DistModel, type GapMode } from '../core/distance.ts';
 import { defaultStyle, applyStyleCommand, sanitizeStyle, type StyleCommand } from '../core/style.ts';
@@ -84,8 +85,8 @@ export class Service {
 
   // ---------- 数据 ----------
 
-  importSequences(id: string, text: string, fileName: string, source: Actor = 'user', mode: 'replace' | 'append' = 'replace') {
-    if (this.jobs.running(id)) throw new UserError('有任务正在运行，请等它完成或取消后再导入。');
+  importSequences(id: string, text: string, fileName: string, source: Actor = 'user', mode: 'replace' | 'append' = 'replace', fromJob = false) {
+    if (!fromJob && this.jobs.running(id)) throw new UserError('有任务正在运行，请等它完成或取消后再导入。');
     if (mode === 'append') return this.appendSequences(id, text, fileName, source);
     const parsed = parseSequenceFile(text);
     if (parsed.sequences.length < 2) {
@@ -151,6 +152,32 @@ export class Service {
       log(p, source, `追加 ${added} 条序列（${src}），需要重新比对`);
     });
     return { project, warnings, aligned: false, type: parsed.type, count: project.dataset!.sequences.length, added };
+  }
+
+  /** 按登录号从 NCBI 下载序列（后台任务） */
+  startFetchNcbi(id: string, text: string, db: NcbiDb, style: NameStyle, mode: 'replace' | 'append', source: Actor = 'user'): JobInfo {
+    const p = this.store.read(id);
+    const { valid, invalid } = parseAccessions(text);
+    if (invalid.length && !valid.length) throw new UserError(`没有识别出登录号。这些不像登录号：${invalid.slice(0, 5).join('、')}`);
+    if (!valid.length) throw new UserError('请输入至少一个登录号。');
+    if (valid.length > MAX_ACCESSIONS) throw new UserError(`一次最多下载 ${MAX_ACCESSIONS} 个登录号。`);
+    if (!['organism_accession', 'accession', 'title'].includes(style)) throw new UserError('命名方式不正确。');
+    if (mode === 'append' && !p.dataset) mode = 'replace';
+    if (mode === 'replace' && valid.length < 2) throw new UserError('至少需要 2 个登录号；如果要加到现有序列里，请选择“追加”。');
+    return this.jobs.start<{ records: NcbiRecord[]; missing: string[] }>(
+      id,
+      'fetch',
+      '从 NCBI 下载',
+      (progress) => {
+        const ac = new AbortController();
+        return { promise: fetchNcbi(valid, db, fetch as any, progress, ac.signal), cancel: () => ac.abort() };
+      },
+      (res) => {
+        const r = this.importSequences(id, recordsToFasta(res.records, style), `NCBI（${res.records.length} 条）`, source, mode, true);
+        const notes = [...res.missing.length ? [`没有找到 ${res.missing.length} 个登录号：${res.missing.slice(0, 8).join('、')}${res.missing.length > 8 ? ' 等' : ''}`] : [], ...(invalid.length ? [`忽略了 ${invalid.length} 个无法识别的输入`] : []), ...r.warnings.slice(0, 3)];
+        return notes.join('；');
+      },
+    );
   }
 
   trimAlignment(id: string, maxGapPercent: number, source: Actor = 'user'): Project {

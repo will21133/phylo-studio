@@ -167,6 +167,8 @@ export function makeServer(service: Service, port = PORT) {
       return renderTree(t.newick, {}, { ...st, strips: [], legend: false }, { meta: p.metadata ?? null }).svg;
     }],
     ['GET', /^\/api\/projects\/([^/]+)\/export\/project$/, (m) => service.exportProject(m[1])],
+    ['POST', /^\/api\/projects\/([^/]+)\/ncbi$/, (m, b) =>
+      service.startFetchNcbi(m[1], String(b.accessions ?? ''), b.db === 'protein' ? 'protein' : 'nuccore', ['organism_accession', 'accession', 'title'].includes(b.style) ? b.style : 'organism_accession', b.mode === 'append' ? 'append' : 'replace')],
     ['POST', /^\/api\/projects\/([^/]+)\/metadata$/, (m, b) => {
       const r = service.importMetadata(m[1], String(b.text ?? ''), String(b.fileName ?? ''));
       return { columns: r.columns, rows: r.rows, matched: r.matched, total: r.total, unmatchedTaxa: r.unmatchedTaxa, unusedRows: r.unusedRows };

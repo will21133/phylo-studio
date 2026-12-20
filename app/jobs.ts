@@ -6,7 +6,7 @@ export type JobStatus = 'running' | 'done' | 'failed' | 'cancelled';
 export interface JobInfo {
   id: string;
   projectId: string;
-  kind: 'align' | 'build';
+  kind: 'align' | 'build' | 'fetch';
   title: string;
   status: JobStatus;
   progress: number;
@@ -14,6 +14,8 @@ export interface JobInfo {
   error?: string;
   startedAt: string;
   finishedAt?: string;
+  /** 完成后给用户的补充说明（例如没找到的登录号） */
+  note?: string;
 }
 
 export interface Runner<T> {
@@ -89,7 +91,7 @@ export class JobManager {
     kind: JobInfo['kind'],
     title: string,
     make: (progress: ProgressFn) => Runner<T>,
-    finish: (result: T) => void,
+    finish: (result: T) => void | string,
   ): JobInfo {
     const busy = this.running(projectId);
     if (busy) throw new UserError(`“${busy.title}”还在运行。请等它完成，或先取消。`);
@@ -121,7 +123,8 @@ export class JobManager {
       (res) => {
         if (job.status !== 'running') return;
         try {
-          finish(res);
+          const note = finish(res);
+          if (typeof note === 'string' && note) job.note = note;
           job.status = 'done';
           job.progress = 1;
           job.message = '完成';

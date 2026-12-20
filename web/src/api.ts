@@ -48,13 +48,14 @@ export interface ProjectSummaryItem {
 export interface Job {
   id: string;
   projectId: string;
-  kind: 'align' | 'build';
+  kind: 'align' | 'build' | 'fetch';
   title: string;
   status: 'running' | 'done' | 'failed' | 'cancelled';
   progress: number;
   message: string;
   error?: string;
   startedAt?: string;
+  note?: string;
 }
 
 export interface TreeInfo {
@@ -145,6 +146,8 @@ export const api = {
     req<{ dataset: { name: string; seq: string }[]; alignment: { name: string; seq: string }[] | null; type: 'dna' | 'protein' | null }>('GET', `/api/projects/${id}/sequences`),
   importSeqs: (id: string, text: string, fileName: string, mode: 'replace' | 'append' = 'replace') =>
     req<{ warnings: string[]; aligned: boolean; type: string; count: number; added?: number }>('POST', `/api/projects/${id}/import`, { text, fileName, mode }),
+  ncbi: (id: string, accessions: string, db: 'nuccore' | 'protein', style: string, mode: 'replace' | 'append') =>
+    req<Job>('POST', `/api/projects/${id}/ncbi`, { accessions, db, style, mode }),
   importMetadata: (id: string, text: string, fileName: string) =>
     req<{ columns: string[]; rows: number; matched: number; total: number; unmatchedTaxa: string[]; unusedRows: string[] }>('POST', `/api/projects/${id}/metadata`, { text, fileName }),
   removeMetadata: (id: string) => req('DELETE', `/api/projects/${id}/metadata`),

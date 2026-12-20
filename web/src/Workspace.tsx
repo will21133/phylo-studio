@@ -37,7 +37,7 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
   const [error, setError] = useState<string | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [version, setVersion] = useState(0);
-  const [dlg, setDlg] = useState<null | 'align' | 'build' | 'trim'>(null);
+  const [dlg, setDlg] = useState<null | 'align' | 'build' | 'trim' | 'ncbi'>(null);
   const [dragging, setDragging] = useState(false);
   const lastRev = useRef(-1);
   const watchedJob = useRef<string | null>(null);
@@ -80,6 +80,8 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
           if (done?.status === 'failed') toast.error(done.error ?? '任务失败');
           else if (done?.status === 'done') {
             toast.ok(`${done.title}完成`);
+            if (done.note) toast.info(done.note);
+            if (done.kind === 'fetch') onView('sequences');
             if (done.kind === 'build') onView('tree');
             if (done.kind === 'align') onView('alignment');
           }
@@ -164,6 +166,7 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
           }
         : undefined,
       importTree: () => treeFile.current?.click(),
+      ncbi: !busy ? () => setDlg('ncbi') : undefined,
       align: s.dataset && !busy ? () => setDlg('align') : undefined,
       trim: hasAln && !busy ? () => setDlg('trim') : undefined,
       build: hasAln && !busy ? () => setDlg('build') : undefined,
@@ -273,6 +276,7 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
       {dlg === 'align' && <AlignDialog s={s} info={info} onClose={() => setDlg(null)} onJob={onJob} />}
       {dlg === 'build' && <BuildDialog s={s} info={info} onClose={() => setDlg(null)} onJob={onJob} />}
       {dlg === 'trim' && <TrimDialog s={s} onClose={() => setDlg(null)} reload={reload} />}
+      {dlg === 'ncbi' && <NcbiDialog s={s} onClose={() => setDlg(null)} onJob={onJob} />}
       {dialog.node}
     </div>
   );
@@ -299,6 +303,7 @@ function Header({ s, view, onView, busy, onRename }: { s: Summary; view: View; o
   const more: MenuItem[] = [
     { label: '导入序列…', shortcut: 'mod+i', onClick: () => runCommand('import') },
     { label: '追加序列…', disabled: !s.dataset || busy, onClick: () => runCommand('append') },
+    { label: '从 NCBI 下载…', disabled: busy, onClick: () => runCommand('ncbi') },
     { label: '导入树…', onClick: () => runCommand('importTree') },
     'sep',
     { label: '多序列比对…', shortcut: 'mod+shift+a', disabled: !s.dataset || busy, onClick: () => runCommand('align') },
@@ -494,6 +499,7 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
           <Button icon="import" onClick={() => runCommand('import')}>
             选择文件…
           </Button>
+          <Button onClick={() => runCommand('ncbi')}>NCBI 登录号…</Button>
           <Button
             onClick={async () => {
               await api.example(s.id);
@@ -539,6 +545,9 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
         <Button small icon="import" onClick={() => runCommand('append')} disabled={busy}>
           追加序列
         </Button>
+        <Button small onClick={() => runCommand('ncbi')} disabled={busy}>
+          NCBI…
+        </Button>
         <Button small icon="trash" disabled={!sel.size || busy} onClick={removeSelected} title={`删除所选（${shortcut('backspace')}）`}>
           删除
         </Button>
@@ -580,7 +589,7 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
                     {r.len}
                   </td>
                   {s.dataset!.type === 'dna' && <td className="num">{r.gc === null ? '—' : r.gc.toFixed(1)}</td>}
-                  <td className={`num${r.missing > 20 ? ' warn' : ''}`}>{r.missing ? r.missing.toFixed(1) : '0'}</td>
+                  <td className={`num${r.missing > 20 ? ' warn' : ''}`}>{r.missing === 0 ? '0' : r.missing < 0.1 ? '<0.1' : r.missing.toFixed(1)}</td>
                   {s.dataset!.type === 'dna' && <td className="num">{r.ambig || ''}</td>}
                 </tr>
               );
@@ -1113,6 +1122,72 @@ function TrimDialog({ s, onClose, reload }: { s: Summary; onClose: () => void; r
           已删除 {a.trim.removed} / {a.trim.originalLength} 列
         </div>
       )}
+    </Modal>
+  );
+}
+
+function NcbiDialog({ s, onClose, onJob }: { s: Summary; onClose: () => void; onJob: (j: Job) => void }) {
+  const toast = useToast();
+  const [text, setText] = useState('');
+  const [db, setDb] = usePref<'nuccore' | 'protein'>('ncbi:db', 'nuccore');
+  const [style, setStyle] = usePref('ncbi:style', 'organism_accession');
+  const [mode, setMode] = useState<'replace' | 'append'>(s.dataset ? 'append' : 'replace');
+  const n = text.split(/[\s,;，；、]+/).filter(Boolean).length;
+  const start = async () => {
+    try {
+      onJob(await api.ncbi(s.id, text, db, style, mode));
+      onClose();
+    } catch (e) {
+      toast.error(e);
+    }
+  };
+  return (
+    <Modal
+      title="从 NCBI 下载"
+      onClose={onClose}
+      width={480}
+      footer={
+        <>
+          <span className="muted small foot-left">{n ? `${n} 个` : ''}</span>
+          <Button onClick={onClose}>取消</Button>
+          <Button kind="primary" disabled={!n} onClick={start}>
+            下载
+          </Button>
+        </>
+      }
+    >
+      <div className="form-grid one">
+        <label>
+          登录号
+          <textarea className="input textarea" rows={6} placeholder={'MN908947\nNC_045512.2\nAB000263'} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
+        </label>
+      </div>
+      <div className="form-grid" style={{ marginTop: 12 }}>
+        <label>
+          数据库
+          <select className="input" value={db} onChange={(e) => setDb(e.target.value as 'nuccore' | 'protein')}>
+            <option value="nuccore">核酸</option>
+            <option value="protein">蛋白质</option>
+          </select>
+        </label>
+        <label>
+          名称
+          <select className="input" value={style} onChange={(e) => setStyle(e.target.value)}>
+            <option value="organism_accession">物种名 + 登录号</option>
+            <option value="accession">登录号</option>
+            <option value="title">完整标题</option>
+          </select>
+        </label>
+        {s.dataset && (
+          <label>
+            现有序列
+            <select className="input" value={mode} onChange={(e) => setMode(e.target.value as 'replace' | 'append')}>
+              <option value="append">追加</option>
+              <option value="replace">替换</option>
+            </select>
+          </label>
+        )}
+      </div>
     </Modal>
   );
 }

@@ -410,6 +410,28 @@ export function createMcpServer(service: Service): McpServer {
   );
 
   server.registerTool(
+    'fetch_ncbi',
+    {
+      title: '从 NCBI 下载序列',
+      description: '按 GenBank / RefSeq 登录号从 NCBI 下载序列并导入项目（最多 500 个）。name_style：organism_accession（物种名 + 登录号，默认）、accession、title。mode：replace 或 append。',
+      inputSchema: {
+        project_id: pid,
+        accessions: z.array(z.string()).min(1),
+        database: z.enum(['nuccore', 'protein']).optional(),
+        name_style: z.enum(['organism_accession', 'accession', 'title']).optional(),
+        mode: z.enum(['replace', 'append']).optional(),
+        wait_seconds: z.number().optional(),
+      },
+    },
+    wrap(async (a: { project_id: string; accessions: string[]; database?: 'nuccore' | 'protein'; name_style?: 'organism_accession' | 'accession' | 'title'; mode?: 'replace' | 'append'; wait_seconds?: number }) => {
+      const j = service.startFetchNcbi(a.project_id, a.accessions.join('\n'), a.database ?? 'nuccore', a.name_style ?? 'organism_accession', a.mode ?? 'replace', AI);
+      const r: any = await waitAndReport(j.id, a.wait_seconds ?? 300);
+      const job = service.jobs.get(j.id);
+      return { ...r, note: job?.note, project: undefined, sequences: service.summary(a.project_id).dataset?.count };
+    }),
+  );
+
+  server.registerTool(
     'import_metadata',
     {
       title: '导入注释表',

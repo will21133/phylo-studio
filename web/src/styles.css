@@ -61,7 +61,8 @@ a { color: var(--accent); }
 .btn-ghost { border-color: transparent; background: transparent; color: var(--text-2); }
 .btn-ghost:hover:not(:disabled) { background: var(--hover); border-color: transparent; }
 .btn-small { height: 24px; padding: 0 8px; font-size: 12.5px; }
-.btn:focus-visible, .icon-btn:focus-visible, .input:focus-visible, .ws-tab:focus-visible, .icon-btn { display: inline-flex; align-items: center; justify-content: center; border: none; background: transparent; width: 28px; height: 28px; border-radius: 6px; color: var(--muted); cursor: pointer; flex-shrink: 0; }
+.btn:focus-visible, .icon-btn:focus-visible, .input:focus-visible, .ws-tab:focus-visible, .proj-card:focus-visible { outline: 2px solid rgba(15, 118, 110, .4); outline-offset: 2px; }
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; border: none; background: transparent; width: 28px; height: 28px; border-radius: 6px; color: var(--muted); cursor: pointer; flex-shrink: 0; }
 .icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .icon-btn:disabled { opacity: .35; cursor: default; }
 .icon-btn.on { color: var(--accent); background: var(--accent-soft); }
@@ -349,3 +350,9 @@ select.input { padding-right: 6px; }
 .cat-swatch { width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0; position: relative; border: 1px solid rgba(0,0,0,.1); }
 .cat-swatch input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
 .strip-list { display: flex; flex-direction: column; gap: 0; }
+.textarea { height: auto; padding: 6px 8px; font-family: var(--mono); font-size: 12.5px; resize: vertical; line-height: 1.5; }
+
+/* 窄窗口下工具条不换行：标题和按钮保持一行，只有说明文字被截断 */
+.view-head > *, .subbar > * { flex-shrink: 0; white-space: nowrap; }
+.view-head > .view-meta { flex-shrink: 1; min-width: 0; }
+.check { white-space: nowrap; }
