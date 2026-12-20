@@ -93,6 +93,9 @@ export interface Project {
   metadata?: MetaTable | null;
   undo: TreeStyle[];
   redo: TreeStyle[];
+  /** 与 undo / redo 一一对应：保存该样式时 rootChosen 的值（撤销“恢复默认样式”时一并恢复；旧数据缺失时为 null） */
+  undoRoot?: (boolean | null)[];
+  redoRoot?: (boolean | null)[];
   history: HistoryEntry[];
 }
 

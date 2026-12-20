@@ -28,6 +28,8 @@ interface RawParse {
   seqs: Seq[];
   /** 匹配字符：表示“与第一条序列相同” */
   matchChar?: string;
+  /** 匹配字符不是文件声明的，而是按格式惯例推断的（MEGA 默认“.”） */
+  matchCharInferred?: boolean;
   gapChar?: string;
   missingChar?: string;
   declaredType?: SeqType;
@@ -160,7 +162,9 @@ function finalize(format: ParsedFile['format'], raw: RawParse, opts: ParseOption
   // 文件声明的特殊符号
   const gap = isSymbol(raw.gapChar) ? raw.gapChar : undefined;
   const missing = isSymbol(raw.missingChar) ? raw.missingChar : undefined;
-  const match = isSymbol(raw.matchChar) && raw.matchChar !== gap && raw.matchChar !== missing ? raw.matchChar : undefined;
+  let match = isSymbol(raw.matchChar) && raw.matchChar !== gap && raw.matchChar !== missing ? raw.matchChar : undefined;
+  // 推断出的匹配字符出现在第一条序列里：说明文件并不是这样用它的（如把“.”当缺口），按下面的“.”规则处理
+  if (match && raw.matchCharInferred && cleaned[0].seq.includes(match)) match = undefined;
   if (match) resolveMatchChar(cleaned, match);
   if (gap && gap !== '-') for (const s of cleaned) s.seq = s.seq.split(gap).join('-');
   if (missing && missing !== '?') for (const s of cleaned) s.seq = s.seq.split(missing).join('?');
@@ -423,10 +427,15 @@ function parseMega(text: string): RawParse {
   const missingChar = fmt.get('missing');
   // MEGA 惯例用“.”表示与第一条序列相同；声明了 Identical/MatchChar 时以声明为准
   let matchChar = fmt.get('identical') ?? fmt.get('matchchar');
-  if (matchChar === undefined && gapChar !== '.' && missingChar !== '.') matchChar = '.';
+  let matchCharInferred = false;
+  if (matchChar === undefined && gapChar !== '.' && missingChar !== '.') {
+    matchChar = '.';
+    matchCharInferred = true;
+  }
   return {
     seqs: order.map((name) => ({ name, seq: map.get(name)! })),
     matchChar,
+    matchCharInferred,
     gapChar,
     missingChar,
     declaredType: dt === 'nucleotide' || dt === 'dna' || dt === 'rna' ? 'dna' : dt === 'protein' ? 'protein' : undefined,

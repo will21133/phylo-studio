@@ -362,7 +362,7 @@ export class Service {
 
   exportProject(id: string): string {
     const p = this.store.read(id);
-    const { undo: _u, redo: _r, ...rest } = p;
+    const { undo: _u, redo: _r, undoRoot: _ur, redoRoot: _rr, ...rest } = p;
     return JSON.stringify({ format: 'phylo-studio-project', version: 1, project: rest });
   }
 
@@ -778,11 +778,17 @@ export class Service {
     return this.store.update(id, (p) => {
       let s = p.style;
       for (const c of cmds) s = applyStyleCommand(s, c);
+      const chosenBefore = rootIsExplicit(p);
       if (cmds.some((c) => c.op === 'setRoot')) p.rootChosen = true;
       if (JSON.stringify(s) === JSON.stringify(p.style)) return;
+      p.undoRoot = [...rootFlags(p.undoRoot, p.undo.length), chosenBefore];
       p.undo.push(p.style);
-      if (p.undo.length > MAX_UNDO) p.undo.shift();
+      if (p.undo.length > MAX_UNDO) {
+        p.undo.shift();
+        p.undoRoot.shift();
+      }
       p.redo = [];
+      p.redoRoot = [];
       p.style = s;
       if (!cmds.some((c) => c.op === 'setRoot') && cmds.some((c) => c.op === 'reset')) {
         p.rootChosen = false;
@@ -794,10 +800,16 @@ export class Service {
 
   undo(id: string, source: Actor = 'user'): Project {
     return this.store.update(id, (p) => {
+      const flags = rootFlags(p.undoRoot, p.undo.length);
       const prev = p.undo.pop();
       if (!prev) throw new UserError('没有可以撤销的操作。');
+      const flag = flags.pop();
+      p.undoRoot = flags;
+      p.redoRoot = [...rootFlags(p.redoRoot, p.redo.length), rootIsExplicit(p)];
       p.redo.push(p.style);
       p.style = prev;
+      // 定根方式是否“明确选择过”随样式一起恢复（否则撤销“恢复默认样式”时，自动定根会覆盖原来选的根）
+      if (typeof flag === 'boolean') p.rootChosen = flag;
       autoRoot(p);
       log(p, source, '撤销');
     }).project;
@@ -805,10 +817,15 @@ export class Service {
 
   redo(id: string, source: Actor = 'user'): Project {
     return this.store.update(id, (p) => {
+      const flags = rootFlags(p.redoRoot, p.redo.length);
       const next = p.redo.pop();
       if (!next) throw new UserError('没有可以重做的操作。');
+      const flag = flags.pop();
+      p.redoRoot = flags;
+      p.undoRoot = [...rootFlags(p.undoRoot, p.undo.length), rootIsExplicit(p)];
       p.undo.push(p.style);
       p.style = next;
+      if (typeof flag === 'boolean') p.rootChosen = flag;
       autoRoot(p);
       log(p, source, '重做');
     }).project;
@@ -978,6 +995,13 @@ function addTree(p: Project, rec: TreeRecord) {
     if (removable >= 0) p.trees.splice(removable, 1);
   }
   p.activeTreeId = rec.id;
+}
+
+/** 撤销 / 重做栈对应的 rootChosen 记录，按栈长度对齐（缺失的补 null） */
+function rootFlags(arr: unknown, len: number): (boolean | null)[] {
+  const a = Array.isArray(arr) && len > 0 ? arr.slice(-len).map((x) => (typeof x === 'boolean' ? x : null)) : [];
+  while (a.length < len) a.unshift(null);
+  return a;
 }
 
 /** 用户是否明确选择过定根方式（旧项目：外类群定根，或历史记录里有定根操作，也算） */
