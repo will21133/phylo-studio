@@ -16,10 +16,17 @@ execSync('npx vite build', { cwd: root, stdio: 'inherit', shell: true });
 cpSync(join(root, 'dist'), join(out, 'dist'), { recursive: true });
 
 console.log('→ 打包服务端');
-const common = { bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'warning', banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } };
+const common = { external: ['@resvg/resvg-js'], bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'warning', banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } };
 await build({ ...common, entryPoints: [join(root, 'app/main.ts')], outfile: join(out, 'server/server.mjs') });
 await build({ ...common, entryPoints: [join(root, 'app/worker.ts')], outfile: join(out, 'server/worker.mjs') });
 await build({ ...common, entryPoints: [join(root, 'mcp/main.ts')], outfile: join(out, 'server/mcp.mjs') });
+
+console.log('→ 复制 PNG 渲染组件');
+for (const dir of ['resvg-js', `resvg-js-${process.platform}-${process.arch}${process.platform === 'linux' ? '-gnu' : process.platform === 'win32' ? '-msvc' : ''}`]) {
+  const src = join(root, 'node_modules/@resvg', dir);
+  if (!existsSync(src)) throw new Error(`缺少 ${src}，请先 npm install`);
+  cpSync(src, join(out, 'server/node_modules/@resvg', dir), { recursive: true });
+}
 
 console.log('→ 复制 Node 运行时');
 const isWin = process.platform === 'win32';
@@ -50,6 +57,7 @@ writeFileSync(
     '- MAFFT — BSD License — https://mafft.cbrc.jp/alignment/software/license.txt',
     '- IQ-TREE — GNU GPL v2 — https://github.com/iqtree/iqtree3',
     '- trimAl — GNU GPL v3 — https://github.com/inab/trimal',
+    '- resvg-js — MPL-2.0 — https://github.com/thx/resvg-js',
     '- React, Model Context Protocol SDK, zod — MIT License',
     '',
   ].join('\n'),

@@ -81,12 +81,13 @@ const norm = (s: string) =>
     .replace(/^['"]|['"]$/g, '')
     .replace(/[_\s]+/g, ' ')
     .trim();
-/** GenBank 风格名字的登录号部分：“MN908947.3 Severe ...” → “mn908947” */
-const ACCESSION_RE = /^[a-z]{1,6}_?\d{4,}(\.\d+)?$/;
-const accession = (s: string) => {
-  const first = s.trim().toLowerCase().replace(/^['"]/, '').split(/[\s|]/)[0] ?? '';
-  // 只有像真正登录号的词才参与（如 MN908947、NC_045512.2），避免“Taxon A”“Taxon B”都取到“taxon”
-  return ACCESSION_RE.test(first) ? first.replace(/\.\d+$/, '') : '';
+/** 名字里所有像 GenBank 登录号的词（任意位置）：“Homo sapiens NC_012920.1” → [“nc_012920”] */
+const ACCESSION_G = /(?:^|[^a-z0-9])([a-z]{1,6}_?\d{4,})(?:\.\d+)?(?![a-z0-9])/g;
+const accessions = (s: string): string[] => {
+  const out: string[] = [];
+  const t = s.toLowerCase();
+  for (const m of t.matchAll(ACCESSION_G)) out.push(m[1]);
+  return out;
 };
 
 /** 把表格行匹配到树上的物种名，返回 物种名 → 各列值 */
@@ -95,15 +96,14 @@ export function matchMeta(meta: MetaTable, taxa: string[]): { values: Map<string
   const byAcc = new Map<string, string[]>();
   for (const r of meta.rows) {
     byNorm.set(norm(r[0]), r);
-    const a = accession(r[0]);
-    if (a && !byAcc.has(a)) byAcc.set(a, r);
+    for (const a of accessions(r[0])) if (!byAcc.has(a)) byAcc.set(a, r);
   }
   const used = new Set<string[]>();
   const values = new Map<string, Record<string, string>>();
   const unmatchedTaxa: string[] = [];
   for (const t of taxa) {
-    const acc = accession(t);
-    const r = byNorm.get(norm(t)) ?? (acc ? byAcc.get(acc) : undefined);
+    let r = byNorm.get(norm(t));
+    if (!r) for (const a of accessions(t)) if ((r = byAcc.get(a))) break;
     if (!r) {
       unmatchedTaxa.push(t);
       continue;
@@ -162,11 +162,26 @@ function lerpColor(stops: string[], t: number): string {
 
 const isNum = (v: string) => v !== '' && Number.isFinite(Number(v.replace(/,/g, '')));
 
-export function columnScale(column: string, values: string[], overrides: Record<string, string> = {}, paletteIndex = 0): ColumnScale {
+/** 自动判断：全是数字，且不同的值超过 8 个、或至少 4 个且含小数 → 渐变色；否则按分类配色 */
+export function isNumericColumn(values: string[]): boolean {
+  const present = values.filter((v) => v !== '');
+  if (!present.length || !present.every(isNum)) return false;
+  const distinct = new Set(present).size;
+  return distinct > 8 || (distinct >= 4 && present.some((v) => !Number.isInteger(Number(v.replace(/,/g, '')))));
+}
+
+export function columnScale(
+  column: string,
+  values: string[],
+  overrides: Record<string, string> = {},
+  paletteIndex = 0,
+  kind: 'auto' | 'categorical' | 'numeric' = 'auto',
+): ColumnScale {
   const CATEGORICAL = PALETTES[((paletteIndex % PALETTES.length) + PALETTES.length) % PALETTES.length];
   const present = values.filter((v) => v !== '');
   const distinct = [...new Set(present)];
-  const numeric = present.length > 0 && present.every(isNum) && distinct.length > 8;
+  const allNum = present.length > 0 && present.every(isNum);
+  const numeric = kind === 'numeric' ? allNum && distinct.length > 1 : kind === 'categorical' ? false : isNumericColumn(values);
   if (numeric) {
     const nums = present.map((v) => Number(v.replace(/,/g, '')));
     const min = Math.min(...nums);

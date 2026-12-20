@@ -32,6 +32,8 @@ export interface TreeStyle {
   legend: boolean;
   /** 注释列中某个值的自定义颜色：列名 → 值 → 颜色 */
   valueColors: Record<string, Record<string, string>>;
+  /** 注释列的配色方式（未设置时自动判断） */
+  columnKinds: Record<string, 'categorical' | 'numeric'>;
 }
 
 export function defaultStyle(): TreeStyle {
@@ -58,6 +60,7 @@ export function defaultStyle(): TreeStyle {
     strips: [],
     legend: true,
     valueColors: {},
+    columnKinds: {},
   };
 }
 
@@ -73,6 +76,7 @@ export type StyleCommand =
   | { op: 'setColorBy'; column: string | null; target?: 'label' | 'both' }
   | { op: 'setStrips'; columns: string[] }
   | { op: 'setValueColor'; column: string; value: string; color: string | null }
+  | { op: 'setColumnKind'; column: string; kind: 'auto' | 'categorical' | 'numeric' }
   | { op: 'reset' };
 
 export type OptionKey =
@@ -106,6 +110,18 @@ const OPTION_RULES: Record<OptionKey, (v: unknown) => boolean> = {
   legend: (v) => typeof v === 'boolean',
 };
 
+const OPTION_HINT: Partial<Record<OptionKey, string>> = {
+  layout: 'rectangular 或 circular',
+  branchLengths: 'scaled 或 cladogram',
+  ladderize: 'none、up 或 down',
+  supportThreshold: '0–100 的数字',
+  fontSize: '6–48 的数字',
+  lineWidth: '0.25–10 的数字',
+  width: '100–4000 的数字',
+  rowHeight: '6–80 的数字',
+};
+for (const k of ['showSupport', 'showBranchLengths', 'showScale', 'italic', 'legend'] as OptionKey[]) OPTION_HINT[k] = 'true 或 false';
+
 export const OPTION_KEYS = Object.keys(OPTION_RULES) as OptionKey[];
 
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -126,7 +142,7 @@ export function applyStyleCommand(style: TreeStyle, cmd: StyleCommand): TreeStyl
     case 'setOption': {
       const rule = OPTION_RULES[cmd.key as OptionKey];
       if (!rule) throw new UserError(`不认识的设置项“${String(cmd.key)}”。`);
-      if (!rule(cmd.value)) throw new UserError(`设置项“${cmd.key}”的值不合法。`);
+      if (!rule(cmd.value)) throw new UserError(`设置项“${cmd.key}”的值不合法${OPTION_HINT[cmd.key as OptionKey] ? `，应为 ${OPTION_HINT[cmd.key as OptionKey]}` : ''}（收到 ${JSON.stringify(cmd.value)}）。`);
       (s as any)[cmd.key] = cmd.value;
       return s;
     }
@@ -209,6 +225,14 @@ export function applyStyleCommand(style: TreeStyle, cmd: StyleCommand): TreeStyl
       s.valueColors[cmd.column] = m;
       return s;
     }
+    case 'setColumnKind': {
+      if (typeof cmd.column !== 'string' || !['auto', 'categorical', 'numeric'].includes(cmd.kind)) throw new UserError('配色方式只能是 auto、categorical 或 numeric。');
+      const m = { ...s.columnKinds };
+      if (cmd.kind === 'auto') delete m[cmd.column];
+      else m[cmd.column] = cmd.kind;
+      s.columnKinds = m;
+      return s;
+    }
     case 'reset': {
       const d = defaultStyle();
       d.labels = s.labels; // 改过的名字通常要保留
@@ -255,6 +279,7 @@ export function sanitizeStyle(input: unknown): TreeStyle {
   if (x.valueColors && typeof x.valueColors === 'object') {
     for (const [col, m] of Object.entries(x.valueColors as Record<string, unknown>)) d.valueColors[col] = strMap(m, (c) => COLOR_RE.test(c));
   }
+  d.columnKinds = strMap(x.columnKinds, (v) => v === 'categorical' || v === 'numeric') as TreeStyle['columnKinds'];
   return d;
 }
 

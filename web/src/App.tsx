@@ -514,7 +514,7 @@ function Help({ onClose }: { onClose: () => void }) {
           <div className="form-section-title">常见问题</div>
           <dl className="faq">
             <dt>两棵树看起来不一样？</dt>
-            <dd>同一拓扑可以有多种画法。用“分析 → 比较两棵树”查看是否真的不同。</dd>
+            <dd>同一拓扑可以有多种画法。用右上角“⋯”菜单里的“比较两棵树”查看是否真的不同。</dd>
             <dt>支持度多少算可靠？</dt>
             <dd>一般认为 UFBoot ≥ 95、标准自展 ≥ 70 是较强支持。</dd>
             <dt>数据会上传吗？</dt>

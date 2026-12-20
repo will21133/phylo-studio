@@ -2,11 +2,12 @@ import { UserError, hashString, newId } from '../core/util.ts';
 import { parseSequenceFile, toFasta, alignmentStats, type Seq } from '../core/seqio.ts';
 import { parseNewick, toNewick, leafNames, collectSplits, compareTrees } from '../core/tree.ts';
 import { trimGappyColumns } from '../core/trim.ts';
-import { parseAccessions, fetchNcbi, recordsToFasta, MAX_ACCESSIONS, type NcbiDb, type NameStyle, type NcbiRecord } from '../core/ncbi.ts';
+import { parseAccessions, fetchNcbi, searchNcbi, recordsToFasta, MAX_ACCESSIONS, type NcbiDb, type NameStyle, type NcbiRecord } from '../core/ncbi.ts';
 import { buildMetaTable, matchMeta, columnScale } from '../core/annotate.ts';
 import { encode, baseWeights, distanceMatrix, type DistModel, type GapMode } from '../core/distance.ts';
 import { defaultStyle, applyStyleCommand, sanitizeStyle, type StyleCommand } from '../core/style.ts';
-import { renderTree, type RenderOptions, type RenderResult } from '../core/render.ts';
+import { planRename, type RenameRule } from '../core/rename.ts';
+import { applyRootStyle, renderTree, type RenderOptions, type RenderResult } from '../core/render.ts';
 import { methodsText } from '../core/methods.ts';
 import { exampleDataset } from '../core/simulate.ts';
 import type { NjOutput } from '../core/njbuild.ts';
@@ -154,11 +155,28 @@ export class Service {
     return { project, warnings, aligned: false, type: parsed.type, count: project.dataset!.sequences.length, added };
   }
 
+  /** 批量改显示名称：preview=true 只返回将要发生的变化 */
+  renameTaxa(id: string, rule: RenameRule, preview: boolean, source: Actor = 'user') {
+    const p = this.store.read(id);
+    const names = p.dataset?.sequences.map((x) => x.name) ?? (p.trees.length ? leafNames(parseNewick(this.activeTree(p).newick)) : []);
+    if (!names.length) throw new UserError('还没有序列或树。');
+    const plan = planRename(names, p.style.labels, rule);
+    const changes = [...plan].map(([name, label]) => ({ name, from: p.style.labels[name] ?? name, to: label ?? name }));
+    if (!preview && changes.length) this.style(id, [...plan].map(([name, label]) => ({ op: 'setLabel' as const, name, label })), source);
+    return { changed: changes.length, total: names.length, changes };
+  }
+
+  /** 在 NCBI 中按关键词搜索（不修改项目） */
+  async searchNcbi(term: string, db: NcbiDb, retmax?: number) {
+    return searchNcbi(term, db, fetch as any, retmax);
+  }
+
   /** 按登录号从 NCBI 下载序列（后台任务） */
   startFetchNcbi(id: string, text: string, db: NcbiDb, style: NameStyle, mode: 'replace' | 'append', source: Actor = 'user'): JobInfo {
     const p = this.store.read(id);
     const { valid, invalid } = parseAccessions(text);
-    if (invalid.length && !valid.length) throw new UserError(`没有识别出登录号。这些不像登录号：${invalid.slice(0, 5).join('、')}`);
+    if (invalid.length && !valid.length)
+      throw new UserError(`没有识别出登录号（如 NC_012920.1、AB000263）。“${invalid.slice(0, 5).join(' ')}”不像登录号；要按物种名或基因名查找，请用“搜索”。`);
     if (!valid.length) throw new UserError('请输入至少一个登录号。');
     if (valid.length > MAX_ACCESSIONS) throw new UserError(`一次最多下载 ${MAX_ACCESSIONS} 个登录号。`);
     if (!['organism_accession', 'accession', 'title'].includes(style)) throw new UserError('命名方式不正确。');
@@ -173,8 +191,10 @@ export class Service {
         return { promise: fetchNcbi(valid, db, fetch as any, progress, ac.signal), cancel: () => ac.abort() };
       },
       (res) => {
+        if (mode === 'replace' && res.records.length < 2)
+          throw new UserError(`只下载到 ${res.records.length} 条序列，至少需要 2 条。没有找到：${res.missing.slice(0, 8).join('、') || '无'}。要加到现有序列里，请用追加（append）。`);
         const r = this.importSequences(id, recordsToFasta(res.records, style), `NCBI（${res.records.length} 条）`, source, mode, true);
-        const notes = [...res.missing.length ? [`没有找到 ${res.missing.length} 个登录号：${res.missing.slice(0, 8).join('、')}${res.missing.length > 8 ? ' 等' : ''}`] : [], ...(invalid.length ? [`忽略了 ${invalid.length} 个无法识别的输入`] : []), ...r.warnings.slice(0, 3)];
+        const notes = [...res.missing.length ? [`没有找到 ${res.missing.length} 个登录号：${res.missing.slice(0, 8).join('、')}${res.missing.length > 8 ? ' 等' : ''}`] : [], ...(invalid.length ? [`忽略了 ${invalid.length} 个不像登录号的输入：${invalid.slice(0, 8).join('、')}`] : []), ...r.warnings.slice(0, 3)];
         return notes.join('；');
       },
     );
@@ -427,7 +447,7 @@ export class Service {
     if (!p.metadata || !p.metadata.columns.includes(column)) return [];
     const taxa = this.allTaxa(p);
     const m = matchMeta(p.metadata, taxa);
-    const sc = columnScale(column, taxa.map((t) => m.values.get(t)?.[column] ?? ''), p.style.valueColors[column] ?? {}, p.metadata.columns.indexOf(column));
+    const sc = columnScale(column, taxa.map((t) => m.values.get(t)?.[column] ?? ''), p.style.valueColors[column] ?? {}, p.metadata.columns.indexOf(column), p.style.columnKinds?.[column] ?? 'auto');
     return sc.kind === 'numeric' ? [] : sc.categories.map((c) => ({ value: c.value, color: c.color }));
   }
 
@@ -705,8 +725,18 @@ export class Service {
 
   activeTree(p: Project, treeId?: string): TreeRecord {
     const t = treeId ? p.trees.find((x) => x.id === treeId) : p.trees.find((x) => x.id === p.activeTreeId);
-    if (!t) throw new UserError(p.trees.length ? '找不到这棵树。' : '还没有树。请先建树或导入一棵树。');
+    if (!t) throw new UserError(p.trees.length ? `找不到这棵树（${treeId}）。现有的树：${p.trees.map((x) => `${x.id}（${x.name}）`).join('、')}` : '还没有树。请先建树或导入一棵树。');
     return t;
+  }
+
+  /** 树与当前数据是否一致、是否有任务会替换它（给 AI 的提示） */
+  treeNotes(p: Project, tree: TreeRecord): string[] {
+    const notes: string[] = [];
+    if (tree.alignmentHash && (!p.alignment || p.alignment.hash !== tree.alignmentHash))
+      notes.push('这棵树建好之后序列或比对又被修改过（追加、重新比对或修剪），树不是用当前数据建的。如需一致，请重新建树。');
+    const job = this.jobs.running(p.id);
+    if (job) notes.push(`有任务正在运行（${job.title ?? job.kind}），完成后可能会改变数据或替换当前的树。`);
+    return notes;
   }
 
   render(id: string, opts: RenderOptions & { treeId?: string } = {}): { result: RenderResult; tree: TreeRecord; project: Project } {
@@ -719,7 +749,8 @@ export class Service {
   exportNewick(id: string, opts: { treeId?: string; displayNames?: boolean; supports?: boolean } = {}): string {
     const p = this.store.read(id);
     const tree = this.activeTree(p, opts.treeId);
-    const t = parseNewick(tree.newick);
+    // 与树图一致：按当前定根方式和排序输出
+    const t = applyRootStyle(parseNewick(tree.newick), p.style).tree;
     const all = leafNames(t).sort();
     if (opts.supports !== false && Object.keys(tree.supports).length) {
       // 把支持度写回内部节点
@@ -731,8 +762,8 @@ export class Service {
           const ref = all[0];
           const key = s.has(ref) ? all.filter((x) => !s.has(x)).join('\n') : [...s].sort().join('\n');
           const v = tree.supports[key];
-          if (v !== undefined) n.label = String(v);
-        }
+          n.label = v !== undefined ? String(v) : undefined;
+        } else if (n !== t) n.label = undefined;
         return s;
       };
       rec(t);
@@ -845,6 +876,7 @@ function short(key: string): string {
 }
 
 function describe(cmds: StyleCommand[]): string {
+  if (cmds.length > 1 && cmds.every((c) => c.op === 'setLabel')) return `批量改名（${cmds.length} 个）`;
   if (cmds.length > 1) return `修改树图（${cmds.length} 项）`;
   const c = cmds[0];
   switch (c.op) {
@@ -870,6 +902,8 @@ function describe(cmds: StyleCommand[]): string {
       return c.columns.length ? `显示色带：${c.columns.join('、')}` : '隐藏色带';
     case 'setValueColor':
       return `修改“${c.column}=${c.value}”的颜色`;
+    case 'setColumnKind':
+      return `“${c.column}”改为${c.kind === 'numeric' ? '渐变色' : c.kind === 'categorical' ? '分类配色' : '自动配色'}`;
     case 'reset':
       return '恢复默认样式';
   }

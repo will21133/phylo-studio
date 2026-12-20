@@ -119,6 +119,62 @@ interface Work {
   support?: number;
 }
 
+const OPEN_NOMEN = new Set(['sp', 'spp', 'cf', 'aff', 'nr']);
+/** 斜体只用于拉丁学名部分（属名 + 种加词），登录号、中文名等保持正体。 */
+export function italicSpan(label: string): [string, string, string] {
+  const re = /(^|[\s_（(])([A-Z][a-z]+)([ _]+)([a-z][a-z-]+)(?:([ _]+)([a-z][a-z-]{2,}))?/g;
+  const m = re.exec(label);
+  if (m) {
+    const start = m.index + m[1].length;
+    let it: string;
+    if (OPEN_NOMEN.has(m[4])) it = m[2];
+    else if (m[5] && !OPEN_NOMEN.has(m[6]) && !/^(subsp|var|ssp)$/.test(m[6])) it = m[2] + m[3] + m[4] + m[5] + m[6];
+    else it = m[2] + m[3] + m[4];
+    return [label.slice(0, start), it, label.slice(start + it.length)];
+  }
+  if (/[\u3400-\u9fff\d]/.test(label)) return [label, '', ''];
+  return ['', label, ''];
+}
+
+function labelMarkup(label: string, italic: boolean): string {
+  if (!italic) return xmlEscape(label);
+  const [a, it, b] = italicSpan(label);
+  return `${xmlEscape(a)}${it ? `<tspan font-style="italic">${xmlEscape(it)}</tspan>` : ''}${xmlEscape(b)}`;
+}
+
+/** 按样式定根并排序（树图和导出的 Newick 共用，保证一致）。 */
+export function applyRootStyle(input: TNode, style: TreeStyle): { tree: TNode; note: string; warnings: string[] } {
+  const warnings: string[] = [];
+  let tree = input;
+  let note: string;
+  const allSet = new Set(leafNames(tree));
+  if (style.root.mode === 'outgroup') {
+    const taxa = style.root.taxa.filter((t) => allSet.has(t));
+    const missing = style.root.taxa.length - taxa.length;
+    const r = taxa.length ? rootWithOutgroup(tree, taxa) : null;
+    if (r) {
+      tree = r;
+      note = `以 ${taxa.length === 1 ? '“' + taxa[0] + '”' : taxa.length + ' 个物种'} 为外类群定根`;
+      if (missing) warnings.push(`外类群里有 ${missing} 个物种在当前树中不存在，已忽略。`);
+    } else {
+      tree = rootAtMidpoint(tree);
+      note = '中点定根';
+      warnings.push(
+        taxa.length
+          ? '指定的外类群在这棵树里不是一个完整的分支，暂时改用中点定根。请重新选择外类群。'
+          : '指定的外类群在这棵树里都不存在，暂时改用中点定根。',
+      );
+    }
+  } else if (style.root.mode === 'midpoint') {
+    tree = rootAtMidpoint(tree);
+    note = '中点定根';
+  } else {
+    note = '按文件原样显示（未重新定根）';
+  }
+  if (style.ladderize !== 'none') ladderize(tree, style.ladderize);
+  return { tree, note, warnings };
+}
+
 export function renderTree(
   newick: string,
   supports: Record<string, number>,
@@ -129,33 +185,11 @@ export function renderTree(
   let tree = parseNewick(newick);
   const allNames = leafNames(tree);
   const allSet = new Set(allNames);
-  let rootNote = '';
 
-  // ---- 定根 ----
-  if (style.root.mode === 'outgroup') {
-    const taxa = style.root.taxa.filter((t) => allSet.has(t));
-    const missing = style.root.taxa.length - taxa.length;
-    const r = taxa.length ? rootWithOutgroup(tree, taxa) : null;
-    if (r) {
-      tree = r;
-      rootNote = `以 ${taxa.length === 1 ? '“' + taxa[0] + '”' : taxa.length + ' 个物种'} 为外类群定根`;
-      if (missing) warnings.push(`外类群里有 ${missing} 个物种在当前树中不存在，已忽略。`);
-    } else {
-      tree = rootAtMidpoint(tree);
-      rootNote = '中点定根';
-      warnings.push(
-        taxa.length
-          ? '指定的外类群在这棵树里不是一个完整的分支，暂时改用中点定根。请重新选择外类群。'
-          : '指定的外类群在这棵树里都不存在，暂时改用中点定根。',
-      );
-    }
-  } else if (style.root.mode === 'midpoint') {
-    tree = rootAtMidpoint(tree);
-    rootNote = '中点定根';
-  } else {
-    rootNote = '按文件原样显示（未重新定根）';
-  }
-  if (style.ladderize !== 'none') ladderize(tree, style.ladderize);
+  const rooted = applyRootStyle(tree, style);
+  tree = rooted.tree;
+  const rootNote = rooted.note;
+  warnings.push(...rooted.warnings);
 
   // ---- 样式查找表 ----
   const byHash = (rec: Record<string, string> | string[]) => {
@@ -354,13 +388,15 @@ export function renderTree(
     if (!metaVals || !opts.meta!.columns.includes(col)) return null;
     let sc = scales.get(col);
     if (!sc) {
-      sc = columnScale(col, allNames.map((n) => metaVals.get(n)?.[col] ?? ''), style.valueColors[col] ?? {}, opts.meta!.columns.indexOf(col));
+      sc = columnScale(col, allNames.map((n) => metaVals.get(n)?.[col] ?? ''), style.valueColors[col] ?? {}, opts.meta!.columns.indexOf(col), style.columnKinds?.[col] ?? 'auto');
       scales.set(col, sc);
     }
     return sc;
   };
   const valOf = (name: string | undefined, col: string) => (name === undefined ? undefined : metaVals?.get(name)?.[col]);
   const cbScale = style.colorBy ? getScale(style.colorBy.column) : null;
+  if (cbScale && Object.keys(style.colors).length)
+    warnings.push(`有 ${Object.keys(style.colors).length} 处手动设置的颜色优先于按“${style.colorBy!.column}”上色，这些物种在图上的颜色可能与图例不同。`);
   if (style.colorBy && !cbScale) warnings.push(opts.meta ? `注释表中没有“${style.colorBy.column}”这一列。` : '还没有导入注释表。');
   const stripCols = style.strips.filter((c) => getScale(c));
   if (style.strips.length > stripCols.length && opts.meta) warnings.push('部分色带对应的列在注释表中不存在。');
@@ -491,12 +527,11 @@ export function renderTree(
           tx = tipX + 5;
         }
         const label = labelOf(w);
-        const italic = style.italic && !w.collapsed ? ' font-style="italic"' : '';
         const cls = opts.interactive ? ` class="ps-label${sel === id || selected ? ' ps-selected' : ''}" data-id="${id}"` : '';
         if (selected && opts.interactive) {
           under.push(`<rect x="${fmt(tx - 2)}" y="${fmt(y - fs * 0.7)}" width="${fmt(textWidth(label, fs) + 4)}" height="${fmt(fs * 1.4)}" rx="3" fill="#3B82F6" fill-opacity="0.15"/>`);
         }
-        parts.push(`<text x="${fmt(tx)}" y="${fmt(y)}" dy="0.35em" ${textStyle}${italic} fill="${lc(w) ?? '#111111'}"${cls}>${xmlEscape(label)}</text>`);
+        parts.push(`<text x="${fmt(tx)}" y="${fmt(y)}" dy="0.35em" ${textStyle} fill="${lc(w) ?? '#111111'}"${cls}>${labelMarkup(label, style.italic && !w.collapsed)}</text>`);
         grow(tx + textWidth(label, fs), y + fs);
       }
       grow(x, y);
@@ -613,9 +648,8 @@ export function renderTree(
         let deg = (a * 180) / Math.PI;
         const left = Math.cos(a) < 0;
         if (left) deg += 180;
-        const italic = style.italic && !w.collapsed ? ' font-style="italic"' : '';
         const cls = opts.interactive ? ` class="ps-label${sel === id || selected ? ' ps-selected' : ''}" data-id="${id}"` : '';
-        parts.push(`<text x="${fmt(lx)}" y="${fmt(ly)}" dy="0.35em" ${textStyle}${italic} fill="${lc(w) ?? '#111111'}" text-anchor="${left ? 'end' : 'start'}" transform="rotate(${fmt(deg)} ${fmt(lx)} ${fmt(ly)})"${cls}>${xmlEscape(label)}</text>`);
+        parts.push(`<text x="${fmt(lx)}" y="${fmt(ly)}" dy="0.35em" ${textStyle} fill="${lc(w) ?? '#111111'}" text-anchor="${left ? 'end' : 'start'}" transform="rotate(${fmt(deg)} ${fmt(lx)} ${fmt(ly)})"${cls}>${labelMarkup(label, style.italic && !w.collapsed)}</text>`);
         const [ex, ey] = pt(lr + textWidth(label, fs), a);
         maxLabelR = Math.max(maxLabelR, lr + textWidth(label, fs));
         grow(ex, ey);
@@ -743,7 +777,7 @@ export function renderTree(
         ly += lf * 3.4;
       } else {
         const items = [...sc.categories.map((c) => ({ label: c.value, color: c.color }))];
-        if (allNames.some((n) => !(valOf(n, sc.column) ?? ''))) items.push({ label: '缺失', color: MISSING_COLOR });
+        if (allNames.some((n) => !(valOf(n, sc.column) ?? ''))) items.push({ label: /[\u3400-\u9fff]/.test(sc.column + sc.categories.map((c) => c.value).join('')) ? '缺失' : 'NA', color: MISSING_COLOR });
         let x = lx0;
         for (const it of items) {
           const w = lf * 1.3 + textWidth(it.label, lf) + lf * 1.2;

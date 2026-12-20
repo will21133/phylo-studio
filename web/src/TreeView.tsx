@@ -395,6 +395,12 @@ export function TreeView({ s, version, reload, onCompare }: { s: Summary; versio
               return;
             }
             const k = keyOf(n);
+            // 在已选分支内部右键：保留分支选择
+            const owner = !sel.includes(k) && n.isLeaf ? selNodes.find((x) => !x.isLeaf && n.start >= x.start && n.end <= x.end) : undefined;
+            if (owner) {
+              ctx.open(e, selNodes.length > 1 ? multiMenu() : nodeMenuSingle(owner));
+              return;
+            }
             if (!sel.includes(k)) setSel([k]);
             const multi = sel.includes(k) && sel.length > 1;
             ctx.open(e, multi ? multiMenu() : nodeMenuSingle(n));
@@ -413,7 +419,7 @@ export function TreeView({ s, version, reload, onCompare }: { s: Summary; versio
                 <SelectionPanel key={keyOf(primary)} r={r} n={primary} style={s.style} run={run} onClose={() => setSel([])} onOutgroup={() => setOutgroup([primary])} />
               ) : null}
               <AnnotationSection s={s} run={run} reload={reload} r={r} />
-              <DisplayPanel style={s.style} run={run} rootNote={r?.rootNote ?? ''} tree={tree} />
+              <DisplayPanel style={s.style} run={run} rootNote={r?.rootNote ?? ''} tree={tree} taxa={r?.leafOrder ?? []} />
             </aside>
           </>
         )}
@@ -596,8 +602,10 @@ function Slider({ value, min, max, step, onCommit, unit }: { value: number; min:
   );
 }
 
-function DisplayPanel({ style, run, rootNote, tree }: { style: TreeStyle; run: (c: StyleCommand[]) => Promise<void>; rootNote: string; tree?: Summary['trees'][number] }) {
+function DisplayPanel({ style, run, rootNote, tree, taxa }: { style: TreeStyle; run: (c: StyleCommand[]) => Promise<void>; rootNote: string; tree?: Summary['trees'][number]; taxa: string[] }) {
   const set = (key: any, value: unknown) => run([{ op: 'setOption', key, value }]);
+  const [pickOut, setPickOut] = useState(false);
+  const outVal = style.root.mode === 'outgroup' && style.root.taxa.length === 1 ? style.root.taxa[0] : '';
   const dialog = useDialog();
   return (
     <>
@@ -634,13 +642,42 @@ function DisplayPanel({ style, run, rootNote, tree }: { style: TreeStyle; run: (
       </Section>
       <Section title="根">
         <Row label="定根">
-          <select className="input input-small" value={style.root.mode} onChange={(e) => e.target.value !== 'outgroup' && run([{ op: 'setRoot', root: { mode: e.target.value as 'midpoint' | 'asis' } }])}>
+          <select
+            className="input input-small"
+            value={pickOut ? 'outgroup' : style.root.mode}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === 'outgroup') setPickOut(true);
+              else {
+                setPickOut(false);
+                run([{ op: 'setRoot', root: { mode: v as 'midpoint' | 'asis' } }]);
+              }
+            }}
+          >
             <option value="midpoint">中点</option>
+            <option value="outgroup">外类群</option>
             <option value="asis">原样</option>
-            {style.root.mode === 'outgroup' && <option value="outgroup">外类群</option>}
           </select>
         </Row>
-        {style.root.mode === 'outgroup' && <div className="muted small prop-note">{rootNote}</div>}
+        {(pickOut || style.root.mode === 'outgroup') && (
+          <Row label="外类群">
+            <select
+              className="input input-small"
+              value={outVal}
+              onChange={(e) => {
+                if (!e.target.value) return;
+                setPickOut(false);
+                run([{ op: 'setRoot', root: { mode: 'outgroup', taxa: [e.target.value] } }]);
+              }}
+            >
+              <option value="">{style.root.mode === 'outgroup' && !outVal ? `${style.root.taxa.length} 个物种` : '选择物种…'}</option>
+              {[...taxa].sort((a, b) => (style.labels[a] ?? a).localeCompare(style.labels[b] ?? b)).map((t) => (
+                <option key={t} value={t}>{style.labels[t] ?? t}</option>
+              ))}
+            </select>
+          </Row>
+        )}
+        {(pickOut || style.root.mode === 'outgroup') && <div className="muted small prop-note">{pickOut && style.root.mode !== 'outgroup' ? '外类群是与其他物种亲缘最远的物种。多个物种：在树上按住 ⌘ 或 Ctrl 选中，右键“以它们为外类群定根”。' : rootNote}</div>}
       </Section>
       <Section title="标注">
         <label className="check">
@@ -759,6 +796,19 @@ function AnnotationSection({ s, run, reload, r }: { s: Summary; run: (c: StyleCo
             <label className="check">
               <input type="checkbox" checked={st.colorBy.target === 'both'} onChange={(e) => run([{ op: 'setColorBy', column: st.colorBy!.column, target: e.target.checked ? 'both' : 'label' }])} /> 分支同色
             </label>
+          )}
+          {st.colorBy && (
+            <Row label="配色">
+              <select
+                className="input input-small"
+                value={st.columnKinds?.[st.colorBy.column] ?? 'auto'}
+                onChange={(e) => run([{ op: 'setColumnKind', column: st.colorBy!.column, kind: e.target.value as 'auto' | 'categorical' | 'numeric' }])}
+              >
+                <option value="auto">自动</option>
+                <option value="categorical">分类</option>
+                <option value="numeric">渐变（数值）</option>
+              </select>
+            </Row>
           )}
           {cats.length > 0 && (
             <div className="cat-list">

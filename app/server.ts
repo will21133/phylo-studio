@@ -8,6 +8,7 @@ import { UserError } from '../core/util.ts';
 import { keyOfNode, renderTree } from '../core/render.ts';
 import { APP_VERSION } from '../core/model.ts';
 import { Store, APP_ROOT } from './store.ts';
+import type { RenameRule } from '../core/rename.ts';
 import { Service } from './service.ts';
 
 /**
@@ -167,6 +168,8 @@ export function makeServer(service: Service, port = PORT) {
       return renderTree(t.newick, {}, { ...st, strips: [], legend: false }, { meta: p.metadata ?? null }).svg;
     }],
     ['GET', /^\/api\/projects\/([^/]+)\/export\/project$/, (m) => service.exportProject(m[1])],
+    ['POST', /^\/api\/projects\/([^/]+)\/rename$/, (m, b) => service.renameTaxa(m[1], b.rule as RenameRule, !!b.preview)],
+    ['POST', /^\/api\/ncbi\/search$/, (_m, b) => service.searchNcbi(String(b.term ?? ''), b.db === 'protein' ? 'protein' : 'nuccore', Number(b.retmax) || 100)],
     ['POST', /^\/api\/projects\/([^/]+)\/ncbi$/, (m, b) =>
       service.startFetchNcbi(m[1], String(b.accessions ?? ''), b.db === 'protein' ? 'protein' : 'nuccore', ['organism_accession', 'accession', 'title'].includes(b.style) ? b.style : 'organism_accession', b.mode === 'append' ? 'append' : 'replace')],
     ['POST', /^\/api\/projects\/([^/]+)\/metadata$/, (m, b) => {

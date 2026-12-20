@@ -399,6 +399,7 @@ export function useSaver() {
   return async (name: string, content: string | Blob, type?: string) => {
     const r = await saveFile(name, content, type);
     if (r.path) toast.ok(`已保存到“下载”：${r.name}`, { label: isMac ? '在访达中显示' : '打开文件夹', onClick: () => api.reveal(r.path!).catch(() => {}) });
+    else toast.ok(`已下载：${r.name}`);
   };
 }
 

@@ -12,6 +12,16 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
   const ds = p.dataset;
   const aln = p.alignment;
   const nTaxa = tree.nTaxa;
+  /** 加入参考文献，并在上一句末尾标注编号 */
+  const cite = (ref: string) => {
+    let i = refs.indexOf(ref);
+    if (i < 0) {
+      refs.push(ref);
+      i = refs.length - 1;
+    }
+    const k = s.length - 1;
+    if (k >= 0) s[k] = s[k].replace(/([。.])$/, `[${i + 1}]$1`);
+  };
   const kind = ds?.type === 'protein' ? (lang === 'zh' ? '氨基酸' : 'amino acid') : lang === 'zh' ? '核苷酸' : 'nucleotide';
   const zh = lang === 'zh';
 
@@ -20,7 +30,17 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
     s.push(zh ? `系统发育树从外部文件导入，包含 ${nTaxa} 个分类单元。` : `The phylogenetic tree (${nTaxa} taxa) was imported from an external file.`);
   } else {
     if (ds && /NCBI/.test(ds.sourceName)) {
-      s.push(zh ? '序列从 NCBI GenBank 下载（登录号见树图中的物种名称）。' : 'Sequences were retrieved from NCBI GenBank (accession numbers are given in the tip labels).');
+      const ACC = /\b([A-Z]{1,6}_?\d{4,}(?:\.\d+)?)\b/;
+      const pairs = ds.sequences
+        .map((x) => ({ shown: p.style.labels[x.name] ?? x.name, acc: ACC.exec(x.name)?.[1] }))
+        .filter((x): x is { shown: string; acc: string } => !!x.acc);
+      const hidden = pairs.filter((x) => !x.shown.includes(x.acc));
+      if (!hidden.length) {
+        s.push(zh ? '序列从 NCBI GenBank 下载（登录号见树图中的物种名称）。' : 'Sequences were retrieved from NCBI GenBank (accession numbers are given in the tip labels).');
+      } else {
+        const list = pairs.map((x) => (x.shown.includes(x.acc) ? x.acc : `${x.shown}: ${x.acc}`)).join(zh ? '；' : '; ');
+        s.push(zh ? `序列从 NCBI GenBank 下载，登录号为：${list}。` : `Sequences were retrieved from NCBI GenBank (accession numbers: ${list}).`);
+      }
     }
     if (aln) {
       if (aln.method === 'mafft') {
@@ -29,7 +49,7 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
             ? `${nTaxa} 条${kind}序列使用 MAFFT ${aln.engineVersion ?? ''}（${STRAT[aln.strategy ?? 'auto']}）进行多序列比对。`
             : `${nTaxa} ${kind} sequences were aligned with MAFFT ${aln.engineVersion ?? ''} (${STRAT_EN[aln.strategy ?? 'auto']}).`,
         );
-        refs.push('Katoh K, Standley DM (2013) MAFFT multiple sequence alignment software version 7: improvements in performance and usability. Mol Biol Evol 30:772–780.');
+        cite('Katoh K, Standley DM (2013) MAFFT multiple sequence alignment software version 7: improvements in performance and usability. Mol Biol Evol 30:772–780.');
       } else if (aln.method === 'builtin') {
         s.push(
           zh
@@ -47,7 +67,7 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
             ? `比对使用 trimAl ${aln.trim.version ?? ''}（${aln.trim.mode} 模式）修剪，删除 ${aln.trim.removed} 列。`
             : `The alignment was trimmed with trimAl ${aln.trim.version ?? ''} (${aln.trim.mode} mode), removing ${aln.trim.removed} columns.`,
         );
-        refs.push('Capella-Gutiérrez S, Silla-Martínez JM, Gabaldón T (2009) trimAl: a tool for automated alignment trimming in large-scale phylogenetic analyses. Bioinformatics 25:1972–1973.');
+        cite('Capella-Gutiérrez S, Silla-Martínez JM, Gabaldón T (2009) trimAl: a tool for automated alignment trimming in large-scale phylogenetic analyses. Bioinformatics 25:1972–1973.');
       } else {
         s.push(
           zh
@@ -74,16 +94,20 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
           ? `采用最大似然法，使用 IQ-TREE ${tree.engineVersion ?? ''} 构建系统发育树，${modelPart}。`
           : `A maximum-likelihood tree was inferred with IQ-TREE ${tree.engineVersion ?? ''}; ${modelPart}.`,
       );
-      refs.push('IQ-TREE：请按 IQ-TREE 官网（iqtree.github.io）的要求引用您所用版本对应的论文。');
+      cite(
+        /^2\./.test(tree.engineVersion ?? '')
+          ? 'Minh BQ, Schmidt HA, Chernomor O, Schrempf D, Woodhams MD, von Haeseler A, Lanfear R (2020) IQ-TREE 2: new models and efficient methods for phylogenetic inference in the genomic era. Mol Biol Evol 37:1530–1534.'
+          : 'Wong TKF, Ly-Trong N, Ren H, Demotte P, Baños H, Roger AJ, Susko E, Bielow C, De Maio N, Goldman N, Hahn MW, dos Reis M, Vinh LS, Huttley G, Lanfear R, Minh BQ (2026) IQ-TREE 3: phylogenomic inference software using complex evolutionary models. Mol Biol Evol msag117. https://doi.org/10.1093/molbev/msag117',
+      );
       if (pr.model === 'MFP') {
-        refs.push('Kalyaanamoorthy S, Minh BQ, Wong TKF, von Haeseler A, Jermiin LS (2017) ModelFinder: fast model selection for accurate phylogenetic estimates. Nat Methods 14:587–589.');
+        cite('Kalyaanamoorthy S, Minh BQ, Wong TKF, von Haeseler A, Jermiin LS (2017) ModelFinder: fast model selection for accurate phylogenetic estimates. Nat Methods 14:587–589.');
       }
       if (pr.bootstrap === 'ufboot') {
         s.push(zh ? `分支支持度通过 ${pr.replicates} 次超快自展（UFBoot）评估。` : `Branch support was assessed with ${pr.replicates} ultrafast bootstrap (UFBoot) replicates.`);
-        refs.push('Hoang DT, Chernomor O, von Haeseler A, Minh BQ, Vinh LS (2018) UFBoot2: improving the ultrafast bootstrap approximation. Mol Biol Evol 35:518–522.');
+        cite('Hoang DT, Chernomor O, von Haeseler A, Minh BQ, Vinh LS (2018) UFBoot2: improving the ultrafast bootstrap approximation. Mol Biol Evol 35:518–522.');
       } else if (pr.bootstrap === 'standard') {
         s.push(zh ? `分支支持度通过 ${pr.replicates} 次非参数自展评估。` : `Branch support was assessed with ${pr.replicates} non-parametric bootstrap replicates.`);
-        refs.push('Felsenstein J (1985) Confidence limits on phylogenies: an approach using the bootstrap. Evolution 39:783–791.');
+        cite('Felsenstein J (1985) Confidence limits on phylogenies: an approach using the bootstrap. Evolution 39:783–791.');
       }
       s.push(zh ? `随机数种子为 ${pr.seed}。` : `The random seed was ${pr.seed}.`);
     } else if (pr?.method === 'nj') {
@@ -96,18 +120,19 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
           ? `使用 ${APP_NAME} ${APP_VERSION} 以邻接法（NJ）构建系统发育树，进化距离采用 ${MODEL_LABEL[pr.model]} 计算，${gap}。负的分支长度被设为 0。`
           : `A neighbor-joining tree was constructed with ${APP_NAME} ${APP_VERSION} using ${MODEL_LABEL[pr.model]} distances; ${gap}. Negative branch lengths were set to zero.`,
       );
-      refs.push('Saitou N, Nei M (1987) The neighbor-joining method: a new method for reconstructing phylogenetic trees. Mol Biol Evol 4:406–425.');
-      if (pr.model === 'jc69') refs.push('Jukes TH, Cantor CR (1969) Evolution of protein molecules. In: Munro HN (ed) Mammalian Protein Metabolism. Academic Press, New York, pp 21–132.');
-      if (pr.model === 'k2p') refs.push('Kimura M (1980) A simple method for estimating evolutionary rates of base substitutions through comparative studies of nucleotide sequences. J Mol Evol 16:111–120.');
+      cite('Saitou N, Nei M (1987) The neighbor-joining method: a new method for reconstructing phylogenetic trees. Mol Biol Evol 4:406–425.');
+      if (pr.model === 'jc69') cite('Jukes TH, Cantor CR (1969) Evolution of protein molecules. In: Munro HN (ed) Mammalian Protein Metabolism. Academic Press, New York, pp 21–132.');
+      if (pr.model === 'k2p') cite('Kimura M (1980) A simple method for estimating evolutionary rates of base substitutions through comparative studies of nucleotide sequences. J Mol Evol 16:111–120.');
       if (pr.replicates > 0) {
         s.push(zh ? `分支支持度通过 ${pr.replicates} 次自展检验评估（随机数种子 ${pr.seed}）。` : `Branch support was estimated from ${pr.replicates} bootstrap replicates (random seed ${pr.seed}).`);
-        refs.push('Felsenstein J (1985) Confidence limits on phylogenies: an approach using the bootstrap. Evolution 39:783–791.');
+        cite('Felsenstein J (1985) Confidence limits on phylogenies: an approach using the bootstrap. Evolution 39:783–791.');
       }
     }
   }
   const root = p.style.root;
   if (root.mode === 'outgroup') {
-    s.push(zh ? `树以 ${root.taxa.join('、')} 为外类群定根。` : `The tree was rooted with ${root.taxa.join(', ')} as outgroup.`);
+    const out = root.taxa.map((t) => p.style.labels[t] ?? t);
+    s.push(zh ? `树以 ${out.join('、')} 为外类群定根。` : `The tree was rooted with ${out.join(', ')} as outgroup.`);
   } else if (root.mode === 'midpoint') {
     s.push(zh ? '树采用中点定根方式显示。' : 'The tree is displayed with midpoint rooting.');
   }
@@ -115,5 +140,5 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
   if (staleNote) {
     s.unshift(zh ? '【注意：这棵树建好之后比对又被修改过，下面关于比对的描述可能与这棵树不符，建议重新建树。】' : '[Note: the alignment was modified after this tree was built; the alignment description below may not match this tree.]');
   }
-  return { text: s.join(zh ? '' : ' ').replace(/\s+/g, ' ').replace(/ ([，。；])/g, '$1'), refs: [...new Set(refs)] };
+  return { text: s.join(zh ? '' : ' ').replace(/\s+/g, ' ').replace(/ ([，。；])/g, '$1'), refs };
 }

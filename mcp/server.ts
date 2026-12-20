@@ -1,7 +1,10 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { readFileSync, statSync, writeFileSync, existsSync } from 'node:fs';
-import { resolve, extname, basename } from 'node:path';
+import { readFileSync, statSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { resolve, extname, basename, dirname, isAbsolute, join } from 'node:path';
+import { homedir } from 'node:os';
+import { svgToPngBuffer } from '../app/png.ts';
+import type { RenameRule } from '../core/rename.ts';
 import { UserError } from '../core/util.ts';
 import { cladeKey } from '../core/tree.ts';
 import { keyOfNode, type RenderResult } from '../core/render.ts';
@@ -17,6 +20,22 @@ import { locateMafft, locateIqtree, locateTrimal } from '../app/engines.ts';
  */
 
 const MAX_IMPORT_BYTES = 80 * 1024 * 1024;
+
+const IQ_BASE = new Set(
+  (
+    'MFP MF TEST TESTONLY MFP+MERGE JC JC69 F81 K80 K2P HKY HKY85 TN TN93 TNe K81 K3P K81u K3Pu TPM2 TPM2u TPM3 TPM3u TIM TIMe TIM2 TIM2e TIM3 TIM3e TVM TVMe SYM GTR ' +
+    'LG WAG JTT JTTDCMut Dayhoff DCMut mtREV mtART mtZOA mtMAM mtInv mtMet mtVer rtREV cpREV VT PMB Blosum62 HIVb HIVw FLU FLAVI Poisson GTR20 LG4M LG4X EX2 EX3 EHO EX_EHO ' +
+    'C10 C20 C30 C40 C50 C60 GY MG KOSI07 SCHN05 ECMK07 ECMrest JC2 GTR2 BIN'
+  ).split(' ').map((x) => x.toUpperCase()),
+);
+/** 检查 IQ-TREE 模型名的主体部分，避免把“FOO+G”原样交给 IQ-TREE 得到难懂的报错 */
+function checkIqModel(model: string) {
+  const m = model.trim();
+  if (!m || m.length > 200 || /[\s;'"`$&|<>]/.test(m)) throw new UserError('模型名不正确，例如 GTR+F+G4、HKY+I、LG+G4，或 MFP（自动选择）。');
+  const base = m.split('+')[0].toUpperCase();
+  if (IQ_BASE.has(base) || /^(Q|NQ)\./i.test(base) || /^C\d+$/.test(base)) return;
+  throw new UserError(`IQ-TREE 不认识模型“${m.split('+')[0]}”。DNA 常用：GTR、HKY、TN、K80、JC；蛋白质：LG、WAG、JTT；不确定时用 MFP 自动选择。`);
+}
 
 export function createMcpServer(service: Service): McpServer {
   const server = new McpServer({ name: 'phylo-studio', version: APP_VERSION });
@@ -39,6 +58,36 @@ export function createMcpServer(service: Service): McpServer {
 
   const pid = z.string().describe('项目编号（用 list_projects 或 create_project 获得）');
   const taxaArg = z.array(z.string()).min(1).describe('物种（序列）名称列表，必须和树上的名字完全一致');
+
+  /** 输出路径：相对路径放在导出文件夹（PHYLO_EXPORT_DIR，默认“下载”）里；自动创建上级文件夹 */
+  const exportRoot = () => process.env.PHYLO_EXPORT_DIR || join(homedir(), 'Downloads');
+  const outPath = (path: string, exts: string[], overwrite?: boolean) => {
+    const p = isAbsolute(path) ? resolve(path) : resolve(exportRoot(), path);
+    if (!exts.includes(extname(p).toLowerCase())) throw new UserError(`文件名必须以 ${exts.join(' 或 ')} 结尾。`);
+    if (existsSync(p) && !overwrite) throw new UserError(`文件已存在：${p}。如需覆盖，请设置 overwrite=true。`);
+    try {
+      mkdirSync(dirname(p), { recursive: true });
+    } catch {
+      throw new UserError(`无法创建文件夹：${dirname(p)}`);
+    }
+    return p;
+  };
+  const writeOut = (p: string, data: string | Buffer) => {
+    try {
+      writeFileSync(p, data);
+    } catch (e: any) {
+      throw new UserError(`无法写入 ${p}（${e?.code ?? e?.message ?? e}）。`);
+    }
+  };
+
+  /** 名字可以是原名，也可以是改过的显示名称 */
+  const resolveTaxa = (project_id: string, r: RenderResult, taxa: string[]) => {
+    const labels = service.store.read(project_id).style.labels;
+    const have = new Set(r.leafOrder);
+    const byLabel = new Map<string, string>();
+    for (const n of r.leafOrder) if (labels[n]) byLabel.set(labels[n], n);
+    return taxa.map((t) => (have.has(t) ? t : (byLabel.get(t) ?? t)));
+  };
 
   const brief = (id: string) => {
     const s = service.summary(id);
@@ -70,11 +119,21 @@ export function createMcpServer(service: Service): McpServer {
   const waitAndReport = async (jobId: string, waitSeconds: number) => {
     const j = await service.jobs.wait(jobId, Math.max(1, Math.min(1800, waitSeconds)) * 1000);
     if (j.status === 'running') {
-      return { job_id: j.id, status: '仍在运行', progress: Math.round(j.progress * 100) + '%', message: j.message, hint: '稍后用 get_job 查询，或用 cancel_job 取消。' };
+      return { job_id: j.id, status: 'running', progress: Math.round(j.progress * 100) + '%', message: j.message, hint: '还没完成。稍后用 get_job 查询，或用 cancel_job 取消。' };
     }
     if (j.status === 'failed') throw new UserError(j.error ?? '任务失败。');
     if (j.status === 'cancelled') throw new UserError('任务已取消。');
-    return { job_id: j.id, status: '完成', project: brief(j.projectId) };
+    const s = service.summary(j.projectId);
+    const t = s.trees.find((x) => x.id === s.activeTreeId);
+    return {
+      job_id: j.id,
+      status: 'done',
+      note: j.note || undefined,
+      sequences: s.dataset?.count,
+      alignment: s.alignment ? { length: s.alignment.length, trimmed: !!s.alignment.trim } : null,
+      ...(j.kind === 'build' && t ? { tree: { tree_id: t.id, name: t.name, taxa: t.nTaxa, best_model: t.bestModel, log_likelihood: t.logLikelihood } } : {}),
+      hint: '用 get_project 查看完整情况。',
+    };
   };
 
   server.registerTool(
@@ -126,7 +185,7 @@ export function createMcpServer(service: Service): McpServer {
       }
       if (!text) throw new UserError('请提供 file_path 或 content。');
       const r = service.importSequences(project_id, text, name ?? '导入的序列', AI, mode ?? 'replace');
-      return { total_sequences: r.count, type: r.type, already_aligned: r.aligned, warnings: r.warnings, next: r.aligned ? '可以直接 build_tree。' : '下一步：align。' };
+      return { total_sequences: r.count, type: r.type, already_aligned: r.aligned, warnings: r.warnings, next: r.count < 3 ? '建树至少需要 3 条序列，请继续导入（mode=append）。' : r.aligned ? '可以直接 build_tree。' : '下一步：align。' };
     }),
   );
 
@@ -191,7 +250,7 @@ export function createMcpServer(service: Service): McpServer {
         project_id: pid,
         model: z.enum(['p', 'jc69', 'k2p', 'poisson']).optional(),
         gaps: z.enum(['pairwise', 'complete']).optional(),
-        output_path: z.string().optional().describe('保存路径，以 .csv 结尾'),
+        output_path: z.string().optional().describe('保存路径，以 .csv 结尾；相对路径保存在导出文件夹（默认“下载”）'),
         overwrite: z.boolean().optional(),
       },
       annotations: { readOnlyHint: false },
@@ -204,10 +263,8 @@ export function createMcpServer(service: Service): McpServer {
         if (csv.length > 200_000) throw new UserError('矩阵太大，请提供 output_path 保存为文件。');
         return csv;
       }
-      const out = resolve(output_path);
-      if (extname(out).toLowerCase() !== '.csv') throw new UserError('文件名必须以 .csv 结尾。');
-      if (existsSync(out) && !overwrite) throw new UserError('文件已存在。如需覆盖，请设置 overwrite=true。');
-      writeFileSync(out, csv);
+      const out = outPath(output_path, ['.csv'], overwrite);
+      writeOut(out, csv);
       return { saved: out };
     }),
   );
@@ -245,6 +302,9 @@ export function createMcpServer(service: Service): McpServer {
     },
     wrap(async (a: { project_id: string; method?: 'iqtree' | 'nj'; model?: string; bootstrap?: 'ufboot' | 'standard' | 'none'; replicates?: number; gaps?: 'pairwise' | 'complete'; seed?: number; wait_seconds?: number }) => {
       const method = a.method ?? (locateIqtree() ? 'iqtree' : 'nj');
+      if (method === 'nj' && a.model && !['p', 'jc69', 'k2p', 'poisson'].includes(a.model))
+        throw new UserError(`邻接法的 model 只能是 p、jc69、k2p（DNA）或 poisson（蛋白质），收到“${a.model}”。像 GTR+G 这样的模型请用 method=iqtree。`);
+      if (method === 'iqtree' && a.model) checkIqModel(a.model);
       const seed = a.seed ?? Math.floor(Math.random() * 1_000_000);
       const p = service.store.read(a.project_id);
       const params =
@@ -282,20 +342,22 @@ export function createMcpServer(service: Service): McpServer {
     'get_tree',
     {
       title: '读取树',
-      description: '读取当前（或指定）的树：Newick 文本（含支持度）、按显示顺序的物种列表、定根方式和需要注意的提示。',
+      description: '读取当前（或指定）的树：Newick 文本（含支持度，按当前定根输出）、按显示顺序的物种列表、定根方式和需要注意的提示（例如树是否已过期）。',
       inputSchema: { project_id: pid, tree_id: z.string().optional(), display_names: z.boolean().optional().describe('是否使用改过的显示名称') },
       annotations: { readOnlyHint: true },
     },
     wrap(({ project_id, tree_id, display_names }: { project_id: string; tree_id?: string; display_names?: boolean }) => {
-      const { result, tree } = service.render(project_id, { treeId: tree_id });
+      const { result, tree, project } = service.render(project_id, { treeId: tree_id });
       return {
         tree_id: tree.id,
         name: tree.name,
-        newick: service.exportNewick(project_id, { treeId: tree_id, displayNames: display_names }).trim(),
-        taxa_in_display_order: result.leafOrder,
         rooting: result.rootNote,
         best_model: tree.bestModel,
-        warnings: [...result.warnings, ...tree.warnings],
+        warnings: [...result.warnings, ...tree.warnings, ...service.treeNotes(project, tree)],
+        newick: service.exportNewick(project_id, { treeId: tree_id, displayNames: display_names }).trim(),
+        ...(result.leafOrder.length <= 100
+          ? { taxa_in_display_order: result.leafOrder }
+          : { taxa_count: result.leafOrder.length, note: '物种很多，显示顺序请看 newick（已按当前定根和排序输出）。' }),
       };
     }),
   );
@@ -312,10 +374,13 @@ export function createMcpServer(service: Service): McpServer {
       { title, description, inputSchema: { project_id: pid, ...shape } },
       wrap((a: any) => {
         const { result } = service.render(a.project_id);
+        if (Array.isArray(a.taxa)) a.taxa = resolveTaxa(a.project_id, result, a.taxa);
+        if (Array.isArray(a.outgroup)) a.outgroup = resolveTaxa(a.project_id, result, a.outgroup);
+        if (typeof a.name === 'string') a.name = resolveTaxa(a.project_id, result, [a.name])[0];
         const { cmds, note } = build(a, result);
         service.style(a.project_id, cmds, AI);
-        const after = service.render(a.project_id).result;
-        return { done: true, note, warnings: after.warnings, hint: '用户可以在界面上看到并撤销这次修改。' };
+        const after = service.render(a.project_id);
+        return { done: true, note, warnings: [...after.result.warnings, ...service.treeNotes(after.project, after.tree)], hint: '用户可以在界面上看到并撤销这次修改。' };
       }),
     );
 
@@ -390,7 +455,7 @@ export function createMcpServer(service: Service): McpServer {
   styleTool(
     'set_display',
     '显示设置',
-    '修改树图的显示设置。可选项：layout(rectangular|circular)、branchLengths(scaled|cladogram)、ladderize(none|up|down)、showSupport、supportThreshold(0-100)、showBranchLengths、showScale、italic、fontSize(6-48)、lineWidth、width、rowHeight。',
+    '修改树图的显示设置。可选项：layout(rectangular|circular)、branchLengths(scaled|cladogram)、ladderize(none|up|down)、showSupport、supportThreshold(0-100)、showBranchLengths、showScale、italic（学名斜体）、fontSize(6-48)、lineWidth(0.25-10)、width(100-4000)、rowHeight(6-80)、legend（注释图例）。',
     {
       options: z
         .object({
@@ -408,9 +473,13 @@ export function createMcpServer(service: Service): McpServer {
           rowHeight: z.number().optional(),
           legend: z.boolean().optional(),
         })
+        .passthrough()
         .describe('要修改的设置'),
     },
     (a) => {
+      const KNOWN = ['layout', 'branchLengths', 'ladderize', 'showSupport', 'supportThreshold', 'showBranchLengths', 'showScale', 'italic', 'fontSize', 'lineWidth', 'width', 'rowHeight', 'legend'];
+      const unknown = Object.keys(a.options ?? {}).filter((k) => !KNOWN.includes(k));
+      if (unknown.length) throw new UserError(`不认识的设置项：${unknown.join('、')}。可用的设置项：${KNOWN.join('、')}（注意大小写，如 fontSize）。`);
       const cmds: StyleCommand[] = Object.entries(a.options ?? {})
         .filter(([, v]) => v !== undefined)
         .map(([key, value]) => ({ op: 'setOption', key: key as any, value }));
@@ -420,10 +489,24 @@ export function createMcpServer(service: Service): McpServer {
   );
 
   server.registerTool(
+    'search_ncbi',
+    {
+      title: '在 NCBI 中搜索序列',
+      description:
+        '按关键词在 NCBI 搜索（不修改项目），返回登录号、物种、标题和长度，再用 fetch_ncbi 下载选中的登录号。term 使用 NCBI 检索语法，例如 "Passer montanus COI" 或 "Aves[Organism] AND COI[Gene] AND 600:700[SLEN]"。',
+      inputSchema: { term: z.string().min(1), database: z.enum(['nuccore', 'protein']).optional(), max_results: z.number().int().min(1).max(200).optional() },
+    },
+    wrap(async (a: { term: string; database?: 'nuccore' | 'protein'; max_results?: number }) => {
+      const r = await service.searchNcbi(a.term, a.database ?? 'nuccore', a.max_results ?? 20);
+      return { total: r.total, returned: r.hits.length, hits: r.hits };
+    }),
+  );
+
+  server.registerTool(
     'fetch_ncbi',
     {
       title: '从 NCBI 下载序列',
-      description: '按 GenBank / RefSeq 登录号从 NCBI 下载序列并导入项目（最多 500 个）。name_style：organism_accession（物种名 + 登录号，默认）、accession、title。mode：replace 或 append。',
+      description: '按 GenBank / RefSeq 登录号从 NCBI 下载序列并导入项目（最多 500 个；不知道登录号时先用 search_ncbi）。name_style：organism_accession（物种名 + 登录号，默认）、accession、title。mode：replace 或 append。',
       inputSchema: {
         project_id: pid,
         accessions: z.array(z.string()).min(1),
@@ -469,14 +552,22 @@ export function createMcpServer(service: Service): McpServer {
     'color_by_column',
     {
       title: '按注释列上色',
-      description: '按注释表的某一列给物种上色（分类数据用离散配色，数值用渐变色），同一组成员构成的分支也会上色（branches=false 只给物种名上色）。column 为空字符串表示取消。手动设置的颜色优先。',
-      inputSchema: { project_id: pid, column: z.string(), branches: z.boolean().optional() },
+      description: '按注释表的某一列给物种上色（分类数据用离散配色，数值用渐变色，可用 scale 指定），同一组成员构成的分支也会上色（branches=false 只给物种名上色）。column 为空字符串表示取消。手动设置的颜色优先。',
+      inputSchema: {
+        project_id: pid,
+        column: z.string(),
+        branches: z.boolean().optional(),
+        scale: z.enum(['auto', 'categorical', 'numeric']).optional().describe('auto（默认）：全是数字且不同值超过 8 个、或至少 4 个且含小数时用渐变色，否则分类配色'),
+      },
     },
-    wrap(({ project_id, column, branches }: { project_id: string; column: string; branches?: boolean }) => {
+    wrap(({ project_id, column, branches, scale }: { project_id: string; column: string; branches?: boolean; scale?: 'auto' | 'categorical' | 'numeric' }) => {
       const p = service.store.read(project_id);
       if (column && !p.metadata?.columns.includes(column)) throw new UserError(`注释表中没有“${column}”。可用的列：${p.metadata?.columns.join('、') ?? '（未导入注释表）'}`);
-      service.style(project_id, [{ op: 'setColorBy', column: column || null, target: branches === false ? 'label' : 'both' }], AI);
-      return { done: true, warnings: service.render(project_id).result.warnings };
+      const cmds: StyleCommand[] = [{ op: 'setColorBy', column: column || null, target: branches === false ? 'label' : 'both' }];
+      if (column && scale) cmds.push({ op: 'setColumnKind', column, kind: scale });
+      service.style(project_id, cmds, AI);
+      const cats = column ? service.metadataCategories(project_id, column) : null;
+      return { done: true, scale: cats, warnings: service.render(project_id).result.warnings };
     }),
   );
 
@@ -499,28 +590,120 @@ export function createMcpServer(service: Service): McpServer {
   server.registerTool(
     'undo',
     { title: '撤销', description: '撤销上一次树图修改。', inputSchema: { project_id: pid } },
-    wrap(({ project_id }: { project_id: string }) => (service.undo(project_id, AI), { done: true })),
+    wrap(({ project_id }: { project_id: string }) => {
+      const before = service.store.read(project_id).history.find((h) => !/^(撤销|重做)/.test(h.text));
+      const p = service.undo(project_id, AI);
+      return { done: true, last_change_before_undo: before?.text, remaining_undo_steps: p.undo.length };
+    }),
   );
 
   server.registerTool(
     'export_figure',
     {
       title: '导出树图',
-      description: '把当前树图导出为 SVG 矢量图（可以直接放进论文、PPT，或用 Illustrator/Inkscape 继续编辑）。给 output_path 就保存到文件，否则返回 SVG 文本。',
+      description:
+        '把当前树图导出为 SVG（矢量图，可在 Illustrator/Inkscape 中编辑）或 PNG（按 dpi 和宽度换算像素）。output_path 以 .svg 或 .png 结尾，相对路径保存在导出文件夹（默认“下载”）。不给 output_path 时只返回预览图片，供你检查效果。',
       inputSchema: {
         project_id: pid,
-        output_path: z.string().optional().describe('保存路径，必须以 .svg 结尾'),
+        output_path: z.string().optional().describe('保存路径，以 .svg 或 .png 结尾'),
+        width_mm: z.number().min(20).max(1000).optional().describe('仅 PNG：图片宽度（毫米），默认 174（期刊双栏）；单栏常用 84'),
+        dpi: z.number().min(72).max(1200).optional().describe('仅 PNG：分辨率，默认 300'),
+        preview: z.boolean().optional().describe('是否同时返回一张预览图片（默认 true）'),
         overwrite: z.boolean().optional().describe('文件已存在时是否覆盖，默认否'),
       },
     },
-    wrap(({ project_id, output_path, overwrite }: { project_id: string; output_path?: string; overwrite?: boolean }) => {
-      const { result } = service.render(project_id);
-      if (!output_path) return result.svg;
-      const p = resolve(output_path);
-      if (extname(p).toLowerCase() !== '.svg') throw new UserError('文件名必须以 .svg 结尾。');
-      if (existsSync(p) && !overwrite) throw new UserError('文件已存在。如需覆盖，请设置 overwrite=true。');
-      writeFileSync(p, result.svg);
-      return { saved: p, width: result.width, height: result.height, warnings: result.warnings };
+    async (a: { project_id: string; output_path?: string; width_mm?: number; dpi?: number; preview?: boolean; overwrite?: boolean }) => {
+      try {
+        const { result, tree, project } = service.render(a.project_id);
+        const warnings = [...result.warnings, ...service.treeNotes(project, tree)];
+        const info: Record<string, unknown> = { width: result.width, height: result.height, taxa: result.leafOrder.length, rooting: result.rootNote, warnings };
+        if (a.output_path) {
+          const out = outPath(a.output_path, ['.svg', '.png'], a.overwrite);
+          if (extname(out).toLowerCase() === '.png') {
+            const mm = a.width_mm ?? 174;
+            const dpi = a.dpi ?? 300;
+            const px = Math.round((mm / 25.4) * dpi);
+            writeOut(out, svgToPngBuffer(result.svg, px));
+            Object.assign(info, { saved: out, pixels: `${px}×${Math.round((px * result.height) / result.width)}`, width_mm: mm, dpi });
+            const pt = (project.style.fontSize * mm) / 25.4 * 72 / result.width;
+            if (pt < 6) warnings.push(`按 ${mm} mm 宽度打印时，物种名约 ${pt.toFixed(1)} pt，偏小（期刊一般要求 ≥ 6 pt）。可以加大 fontSize 或减小 width。`);
+          } else {
+            writeOut(out, result.svg);
+            info.saved = out;
+          }
+        }
+        const content: any[] = [{ type: 'text', text: JSON.stringify(info, null, 2) }];
+        if (a.preview !== false) {
+          try {
+            const w = Math.min(1000, Math.max(400, result.width));
+            content.push({ type: 'image', data: svgToPngBuffer(result.svg, w).toString('base64'), mimeType: 'image/png' });
+          } catch (e) {
+            if (!a.output_path) throw e;
+          }
+        }
+        return { content };
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'rename_taxa',
+    {
+      title: '批量修改显示名称',
+      description:
+        '批量修改物种在图上显示的名称（不改原始数据，可撤销）。rule：strip_accession（去掉登录号）、species_only（只保留“属名 种加词”）、underscores（下划线换空格）、replace（查找 find 替换为 replace，regex=true 时按正则）、mapping（给 mapping：原名或当前显示名 → 新名）、reset（全部恢复原名）。preview=true 只返回将要发生的变化。',
+      inputSchema: {
+        project_id: pid,
+        rule: z.enum(['strip_accession', 'species_only', 'underscores', 'replace', 'mapping', 'reset']),
+        find: z.string().optional(),
+        replace: z.string().optional(),
+        regex: z.boolean().optional(),
+        mapping: z.record(z.string(), z.string()).optional(),
+        preview: z.boolean().optional(),
+      },
+    },
+    wrap((a: { project_id: string; rule: string; find?: string; replace?: string; regex?: boolean; mapping?: Record<string, string>; preview?: boolean }) => {
+      const rule: RenameRule =
+        a.rule === 'strip_accession'
+          ? { kind: 'stripAccession' }
+          : a.rule === 'species_only'
+            ? { kind: 'speciesOnly' }
+            : a.rule === 'underscores'
+              ? { kind: 'underscores' }
+              : a.rule === 'replace'
+                ? { kind: 'replace', find: a.find ?? '', replace: a.replace ?? '', regex: a.regex }
+                : a.rule === 'mapping'
+                  ? { kind: 'table', text: Object.entries(a.mapping ?? {}).map(([k, v]) => `${k}\t${v}`).join('\n') }
+                  : { kind: 'reset' };
+      if (a.rule === 'mapping' && !Object.keys(a.mapping ?? {}).length) throw new UserError('rule=mapping 时请提供 mapping，例如 {"Homo sapiens NC_012920.1": "Human"}。');
+      const r = service.renameTaxa(a.project_id, rule, !!a.preview, AI);
+      return { ...r, changes: r.changes.slice(0, 50), applied: !a.preview && r.changed > 0 };
+    }),
+  );
+
+  server.registerTool(
+    'import_tree',
+    {
+      title: '导入树',
+      description: '导入 Newick 或 NEXUS 格式的树（file_path 或 content），成为当前显示的树。物种名应与项目中的序列名一致（没有序列也可以单独导入树来画图）。',
+      inputSchema: { project_id: pid, file_path: z.string().optional(), content: z.string().optional(), name: z.string().optional() },
+    },
+    wrap(({ project_id, file_path, content, name }: { project_id: string; file_path?: string; content?: string; name?: string }) => {
+      let text = content;
+      let fname = name;
+      if (file_path) {
+        const p = resolve(file_path);
+        if (!existsSync(p) || !statSync(p).isFile()) throw new UserError(`找不到文件：${file_path}`);
+        if (statSync(p).size > MAX_IMPORT_BYTES) throw new UserError('文件太大了。');
+        text = readFileSync(p, 'utf8');
+        fname = fname ?? basename(p);
+      }
+      if (!text) throw new UserError('请提供 file_path 或 content。');
+      const proj = service.importTree(project_id, text, fname ?? '导入的树', AI);
+      const t = proj.trees.find((x) => x.id === proj.activeTreeId);
+      return { tree_id: t?.id, name: t?.name, taxa: t?.nTaxa, warnings: t?.warnings ?? [] };
     }),
   );
 

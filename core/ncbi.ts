@@ -1,7 +1,7 @@
 import { UserError } from './util.ts';
 import { parseSequenceFile } from './seqio.ts';
 
-/** 从 NCBI 按登录号下载序列（E-utilities）。只发送登录号，不附带任何个人信息。 */
+/** 从 NCBI 搜索和下载序列（E-utilities）。只发送检索词和登录号，不附带任何个人信息。 */
 
 export type NcbiDb = 'nuccore' | 'protein';
 export type NameStyle = 'organism_accession' | 'accession' | 'title';
@@ -131,4 +131,51 @@ export function recordName(r: NcbiRecord, style: NameStyle): string {
 
 export function recordsToFasta(records: NcbiRecord[], style: NameStyle): string {
   return records.map((r) => `>${recordName(r, style).replace(/[\r\n>]/g, ' ')}\n${r.seq}`).join('\n') + '\n';
+}
+
+export interface NcbiHit {
+  accession: string;
+  organism: string;
+  title: string;
+  length: number;
+}
+
+/** 按关键词搜索（如“Passer montanus COI”），返回前 retmax 条摘要。 */
+export async function searchNcbi(
+  term: string,
+  db: NcbiDb,
+  fetcher: Fetcher,
+  retmax = 100,
+  signal?: AbortSignal,
+): Promise<{ total: number; hits: NcbiHit[] }> {
+  const q = String(term ?? '').trim();
+  if (!q) throw new UserError('请输入检索词，例如“Passer montanus COI”。');
+  if (q.length > 500) throw new UserError('检索词太长。');
+  if (db !== 'nuccore' && db !== 'protein') throw new UserError('数据库只能是核酸或蛋白质。');
+  const n = Math.max(1, Math.min(200, Math.floor(Number(retmax) || 100)));
+  const js = await post(fetcher, 'esearch.fcgi', { db, term: q, retmax: String(n), retmode: 'json', sort: 'relevance' }, signal);
+  let ids: string[] = [];
+  let total = 0;
+  try {
+    const j = JSON.parse(js);
+    ids = (j?.esearchresult?.idlist ?? []).map(String);
+    total = Number(j?.esearchresult?.count ?? ids.length) || 0;
+  } catch {
+    throw new UserError('NCBI 返回的搜索结果无法识别，请稍后重试。');
+  }
+  if (!ids.length) return { total: 0, hits: [] };
+  const sj = await post(fetcher, 'esummary.fcgi', { db, id: ids.join(','), retmode: 'json' }, signal);
+  const hits: NcbiHit[] = [];
+  try {
+    const j = JSON.parse(sj);
+    for (const uid of ids) {
+      const it = j?.result?.[uid];
+      const acc = String(it?.accessionversion ?? it?.caption ?? '');
+      if (!acc) continue;
+      hits.push({ accession: acc, organism: String(it?.organism ?? '').trim(), title: String(it?.title ?? '').trim(), length: Number(it?.slen) || 0 });
+    }
+  } catch {
+    throw new UserError('NCBI 返回的摘要无法识别，请稍后重试。');
+  }
+  return { total, hits };
 }

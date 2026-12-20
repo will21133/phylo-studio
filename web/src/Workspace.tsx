@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, readFileText, safeFileName, type Info, type Job, type Summary, type TreeInfo } from './api.ts';
+import { api, readFileText, safeFileName, type Info, type Job, type RenameRule, type Summary, type TreeInfo } from './api.ts';
 import { engineLabel } from './api.ts';
 import {
   Button,
@@ -38,7 +38,7 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
   const [error, setError] = useState<string | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [version, setVersion] = useState(0);
-  const [dlg, setDlg] = useState<null | 'align' | 'build' | 'trim' | 'ncbi'>(null);
+  const [dlg, setDlg] = useState<null | 'align' | 'build' | 'trim' | 'ncbi' | 'rename'>(null);
   const [dragging, setDragging] = useState(false);
   const lastRev = useRef(-1);
   const watchedJob = useRef<string | null>(null);
@@ -169,6 +169,7 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
         : undefined,
       importTree: () => treeFile.current?.click(),
       ncbi: !busy ? () => setDlg('ncbi') : undefined,
+      renameTaxa: s.dataset || s.trees.length ? () => setDlg('rename') : undefined,
       align: s.dataset && !busy ? () => setDlg('align') : undefined,
       trim: hasAln && !busy ? () => setDlg('trim') : undefined,
       build: hasAln && !busy ? () => setDlg('build') : undefined,
@@ -279,6 +280,7 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
       {dlg === 'build' && <BuildDialog s={s} info={info} onClose={() => setDlg(null)} onJob={onJob} />}
       {dlg === 'trim' && <TrimDialog s={s} info={info} onClose={() => setDlg(null)} reload={reload} onJob={onJob} />}
       {dlg === 'ncbi' && <NcbiDialog s={s} onClose={() => setDlg(null)} onJob={onJob} />}
+      {dlg === 'rename' && <RenameDialog s={s} onClose={() => setDlg(null)} reload={reload} />}
       {dialog.node}
     </div>
   );
@@ -313,6 +315,7 @@ function Header({ s, view, onView, busy, onRename }: { s: Summary; view: View; o
     { label: '建树…', shortcut: 'mod+b', disabled: !hasAln || busy, onClick: () => runCommand('build') },
     { label: '距离矩阵', disabled: !hasAln, onClick: () => onView('distances') },
     { label: '比较两棵树', disabled: s.trees.length < 2, onClick: () => onView('compare') },
+    { label: '批量改名…', disabled: !s.dataset && !s.trees.length, onClick: () => runCommand('renameTaxa') },
     'sep',
     { label: '导出图片…', shortcut: 'mod+e', disabled: !s.trees.length, onClick: () => runCommand('exportFigure') },
     { label: '导出树（Newick）', disabled: !s.trees.length, onClick: () => runCommand('exportNewick') },
@@ -391,7 +394,7 @@ function StatusBar({ s, job, info }: { s: Summary; job: Job | null; info: Info |
       {job ? (
         <span className="status-job">
           <span className="spinner" />
-          <span>
+          <span className="ellipsis" title={`${job.title}：${job.message}`}>
             {job.title}：{job.message}
           </span>
           <span className="status-progress">
@@ -1012,23 +1015,23 @@ function BuildDialog({ s, info, onClose, onJob }: { s: Summary; info: Info | nul
       </div>
       {method === 'iqtree' ? (
         <div className="form-grid">
-          <label>
+          <label title="描述序列如何随时间变化的数学模型。不确定时选自动">
             替代模型
             <select className="input" value={custom ? 'custom' : iqModel} onChange={(e) => setIqModel(e.target.value === 'custom' ? '' : e.target.value)}>
               {presets.map((m) => (
                 <option key={m} value={m}>
-                  {m === 'MFP' ? 'ModelFinder（自动）' : m}
+                  {m === 'MFP' ? '自动选择（ModelFinder，推荐）' : m}
                 </option>
               ))}
               <option value="custom">其他…</option>
             </select>
             {custom && <input className="input" placeholder="例如 TN93+F+R4" value={iqModel} onChange={(e) => setIqModel(e.target.value)} />}
           </label>
-          <label>
-            支持度
+          <label title="自展（bootstrap）值表示每个分支的可信程度，图上显示为分支旁的数字">
+            支持度（自展）
             <select className="input" value={boot} onChange={(e) => setBoot(e.target.value as any)}>
-              <option value="ufboot">UFBoot</option>
-              <option value="standard">Bootstrap</option>
+              <option value="ufboot">超快自展 UFBoot（推荐）</option>
+              <option value="standard">标准自展 Bootstrap（慢）</option>
               <option value="none">无</option>
             </select>
           </label>
@@ -1061,8 +1064,8 @@ function BuildDialog({ s, info, onClose, onJob }: { s: Summary; info: Info | nul
               <option value="complete">完全删除</option>
             </select>
           </label>
-          <label>
-            Bootstrap 次数
+          <label title="自展（bootstrap）值表示每个分支的可信程度，0 表示不计算">
+            自展次数
             <input className="input" type="number" min={0} max={10000} value={njReps} onChange={(e) => setNjReps(Number(e.target.value))} />
           </label>
           <label>
@@ -1147,16 +1150,55 @@ function TrimDialog({ s, info, onClose, reload, onJob }: { s: Summary; info: Inf
   );
 }
 
+type NcbiHit = { accession: string; organism: string; title: string; length: number };
+
 function NcbiDialog({ s, onClose, onJob }: { s: Summary; onClose: () => void; onJob: (j: Job) => void }) {
   const toast = useToast();
+  const [tab, setTab] = usePref<'search' | 'acc'>('ncbi:tab', 'search');
   const [text, setText] = useState('');
+  const [term, setTerm] = useState('');
+  const [hits, setHits] = useState<NcbiHit[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [searching, setSearching] = useState(false);
   const [db, setDb] = usePref<'nuccore' | 'protein'>('ncbi:db', 'nuccore');
   const [style, setStyle] = usePref('ncbi:style', 'organism_accession');
   const [mode, setMode] = useState<'replace' | 'append'>(s.dataset ? 'append' : 'replace');
-  const n = text.split(/[\s,;，；、]+/).filter(Boolean).length;
+  const accs = tab === 'acc' ? text.split(/[\s,;，；、]+/).filter(Boolean) : [...picked];
+  const n = accs.length;
+  const search = async () => {
+    if (!term.trim()) return;
+    setSearching(true);
+    try {
+      const r = await api.ncbiSearch(term, db, 100);
+      setHits(r.hits);
+      setTotal(r.total);
+      // 默认每个物种选一条长度最接近中位数的（避免选到很短的片段）
+      const lens = r.hits.map((h) => h.length).sort((a, b) => a - b);
+      const med = lens[Math.floor(lens.length / 2)] ?? 0;
+      const best = new Map<string, (typeof r.hits)[number]>();
+      for (const h of r.hits) {
+        const k = h.organism.toLowerCase() || h.accession;
+        const cur = best.get(k);
+        if (!cur || Math.abs(h.length - med) < Math.abs(cur.length - med)) best.set(k, h);
+      }
+      setPicked(new Set([...best.values()].slice(0, 30).map((h) => h.accession)));
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setSearching(false);
+    }
+  };
+  const toggle = (a: string) =>
+    setPicked((p) => {
+      const q = new Set(p);
+      if (q.has(a)) q.delete(a);
+      else q.add(a);
+      return q;
+    });
   const start = async () => {
     try {
-      onJob(await api.ncbi(s.id, text, db, style, mode));
+      onJob(await api.ncbi(s.id, accs.join('\n'), db, style, mode));
       onClose();
     } catch (e) {
       toast.error(e);
@@ -1166,10 +1208,10 @@ function NcbiDialog({ s, onClose, onJob }: { s: Summary; onClose: () => void; on
     <Modal
       title="从 NCBI 下载"
       onClose={onClose}
-      width={480}
+      width={tab === 'search' ? 720 : 480}
       footer={
         <>
-          <span className="muted small foot-left">{n ? `${n} 个` : ''}</span>
+          <span className="muted small foot-left">{n ? `已选 ${n} 条` : ''}</span>
           <Button onClick={onClose}>取消</Button>
           <Button kind="primary" disabled={!n} onClick={start}>
             下载
@@ -1177,12 +1219,77 @@ function NcbiDialog({ s, onClose, onJob }: { s: Summary; onClose: () => void; on
         </>
       }
     >
-      <div className="form-grid one">
-        <label>
-          登录号
-          <textarea className="input textarea" rows={6} placeholder={'MN908947\nNC_045512.2\nAB000263'} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
-        </label>
+      <div className="seg" style={{ marginBottom: 12 }}>
+        <button className={tab === 'search' ? 'on' : ''} onClick={() => setTab('search')}>搜索</button>
+        <button className={tab === 'acc' ? 'on' : ''} onClick={() => setTab('acc')}>登录号</button>
       </div>
+      {tab === 'search' ? (
+        <>
+          <form
+            className="row gap"
+            onSubmit={(e) => {
+              e.preventDefault();
+              search();
+            }}
+          >
+            <input
+              className="input" style={{ flex: 1 }}
+              placeholder="物种名 + 基因，如 Passer montanus COI、Aves[Organism] AND COI[Gene]"
+              value={term}
+              onChange={(e) => setTerm(e.target.value)}
+              autoFocus
+            />
+            <Button kind="primary" disabled={!term.trim() || searching}>{searching ? '搜索中…' : '搜索'}</Button>
+          </form>
+          {hits && (
+            <>
+              <div className="row gap small muted" style={{ margin: '10px 0 6px' }}>
+                <span>{total > hits.length ? `共 ${total} 条，显示前 ${hits.length} 条` : `${hits.length} 条`}</span>
+                <span className="spacer" />
+                <button className="link" onClick={() => setPicked(new Set(hits.map((h) => h.accession)))}>全选</button>
+                <button className="link" onClick={() => setPicked(new Set())}>清空</button>
+              </div>
+              {hits.length ? (
+                <div className="ncbi-hits">
+                  <table className="grid-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 34 }} />
+                        <th style={{ width: 120 }}>登录号</th>
+                        <th style={{ width: 180 }}>物种</th>
+                        <th className="num" style={{ width: 70 }}>长度</th>
+                        <th>标题</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {hits.map((h) => (
+                        <tr key={h.accession} onClick={() => toggle(h.accession)} className={picked.has(h.accession) ? 'sel' : ''}>
+                          <td>
+                            <input type="checkbox" checked={picked.has(h.accession)} readOnly />
+                          </td>
+                          <td className="mono">{h.accession}</td>
+                          <td className="ellipsis" title={h.organism}><i>{h.organism}</i></td>
+                          <td className="num">{h.length.toLocaleString()}</td>
+                          <td className="ellipsis" title={h.title}>{h.title}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="muted small">没有找到。试试换个写法，比如用拉丁学名，或去掉基因名。</div>
+              )}
+            </>
+          )}
+        </>
+      ) : (
+        <div className="form-grid one">
+          <label>
+            登录号
+            <textarea className="input textarea" rows={6} placeholder={'NC_012920.1\nNC_001643.1\nAB000263'} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
+          </label>
+        </div>
+      )}
       <div className="form-grid" style={{ marginTop: 12 }}>
         <label>
           数据库
@@ -1209,6 +1316,129 @@ function NcbiDialog({ s, onClose, onJob }: { s: Summary; onClose: () => void; on
           </label>
         )}
       </div>
+    </Modal>
+  );
+}
+
+const RENAME_KINDS = [
+  { k: 'stripAccession', label: '去掉登录号' },
+  { k: 'speciesOnly', label: '只保留学名（属名 种加词）' },
+  { k: 'underscores', label: '下划线换成空格' },
+  { k: 'replace', label: '查找替换' },
+  { k: 'table', label: '按对照表（原名, 新名）' },
+  { k: 'reset', label: '全部恢复原名' },
+] as const;
+
+function RenameDialog({ s, onClose, reload }: { s: Summary; onClose: () => void; reload: () => Promise<void> | void }) {
+  const toast = useToast();
+  const [kind, setKind] = useState<(typeof RENAME_KINDS)[number]['k']>('stripAccession');
+  const [find, setFind] = useState('');
+  const [rep, setRep] = useState('');
+  const [regex, setRegex] = useState(false);
+  const [table, setTable] = useState('');
+  const [prev, setPrev] = useState<{ changed: number; total: number; changes: { name: string; from: string; to: string }[] } | null>(null);
+  const [err, setErr] = useState('');
+  const rule = useMemo((): RenameRule => {
+    if (kind === 'replace') return { kind, find, replace: rep, regex };
+    if (kind === 'table') return { kind, text: table };
+    return { kind } as RenameRule;
+  }, [kind, find, rep, regex, table]);
+  useEffect(() => {
+    if ((kind === 'replace' && !find) || (kind === 'table' && !table.trim())) {
+      setPrev(null);
+      setErr('');
+      return;
+    }
+    let live = true;
+    const t = setTimeout(() => {
+      api
+        .renameTaxa(s.id, rule, true)
+        .then((r) => live && (setPrev(r), setErr('')))
+        .catch((e) => live && (setPrev(null), setErr(String(e?.message ?? e))));
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [s.id, rule, kind, find, table]);
+  const apply = async () => {
+    try {
+      const r = await api.renameTaxa(s.id, rule, false);
+      toast.ok(`已修改 ${r.changed} 个名称，可以撤销`);
+      await reload();
+      onClose();
+    } catch (e) {
+      toast.error(e);
+    }
+  };
+  return (
+    <Modal
+      title="批量改名"
+      onClose={onClose}
+      width={560}
+      footer={
+        <>
+          <span className="muted small foot-left">{prev ? `${prev.changed} / ${prev.total} 个名称会改变` : ''}</span>
+          <Button onClick={onClose}>取消</Button>
+          <Button kind="primary" disabled={!prev?.changed} onClick={apply}>
+            应用
+          </Button>
+        </>
+      }
+    >
+      <div className="form-grid one">
+        <label>
+          方式
+          <select className="input" value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+            {RENAME_KINDS.map((x) => (
+              <option key={x.k} value={x.k}>
+                {x.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {kind === 'replace' && (
+          <div className="row gap">
+            <input className="input" style={{ flex: 1 }} placeholder="查找" value={find} onChange={(e) => setFind(e.target.value)} autoFocus />
+            <input className="input" style={{ flex: 1 }} placeholder="替换为" value={rep} onChange={(e) => setRep(e.target.value)} />
+            <label className="check">
+              <input type="checkbox" checked={regex} onChange={(e) => setRegex(e.target.checked)} /> 正则
+            </label>
+          </div>
+        )}
+        {kind === 'table' && (
+          <label>
+            对照表
+            <textarea className="input textarea" rows={5} placeholder={'原名,新名称\nHomo sapiens NC_012920.1,人\n…（可从 Excel 直接粘贴两列）'} value={table} onChange={(e) => setTable(e.target.value)} autoFocus />
+          </label>
+        )}
+      </div>
+      {err && <div className="warn small" style={{ marginTop: 10 }}>{err}</div>}
+      {prev && (
+        <div className="ncbi-hits" style={{ marginTop: 12 }}>
+          {prev.changes.length ? (
+            <table className="grid-table">
+              <thead>
+                <tr>
+                  <th>现在</th>
+                  <th>改为</th>
+                </tr>
+              </thead>
+              <tbody>
+                {prev.changes.slice(0, 200).map((c) => (
+                  <tr key={c.name}>
+                    <td className="ellipsis">{c.from}</td>
+                    <td className="ellipsis">{c.to}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <div className="muted small" style={{ padding: 10 }}>没有名称会改变。</div>
+          )}
+        </div>
+      )}
+      <div className="muted small" style={{ marginTop: 10 }}>只改图上显示的名称，原始序列名不变，随时可以撤销。</div>
     </Modal>
   );
 }

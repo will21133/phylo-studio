@@ -1,6 +1,8 @@
 import type { TreeStyle, StyleCommand } from '../../core/style.ts';
 
 export type { TreeStyle, StyleCommand };
+import type { RenameRule } from '../../core/rename.ts';
+export type { RenameRule };
 
 export class ApiError extends Error {}
 
@@ -151,6 +153,10 @@ export const api = {
     req<{ dataset: { name: string; seq: string }[]; alignment: { name: string; seq: string }[] | null; type: 'dna' | 'protein' | null }>('GET', `/api/projects/${id}/sequences`),
   importSeqs: (id: string, text: string, fileName: string, mode: 'replace' | 'append' = 'replace') =>
     req<{ warnings: string[]; aligned: boolean; type: string; count: number; added?: number }>('POST', `/api/projects/${id}/import`, { text, fileName, mode }),
+  renameTaxa: (id: string, rule: RenameRule, preview: boolean) =>
+    req<{ changed: number; total: number; changes: { name: string; from: string; to: string }[] }>('POST', `/api/projects/${id}/rename`, { rule, preview }),
+  ncbiSearch: (term: string, db: 'nuccore' | 'protein', retmax = 100) =>
+    req<{ total: number; hits: { accession: string; organism: string; title: string; length: number }[] }>('POST', '/api/ncbi/search', { term, db, retmax }),
   ncbi: (id: string, accessions: string, db: 'nuccore' | 'protein', style: string, mode: 'replace' | 'append') =>
     req<Job>('POST', `/api/projects/${id}/ncbi`, { accessions, db, style, mode }),
   importMetadata: (id: string, text: string, fileName: string) =>
@@ -236,7 +242,7 @@ export function download(name: string, content: string | Blob, type = 'text/plai
 }
 
 export function safeFileName(s: string): string {
-  return s.replace(/[\\/:*?"<>|\n\r\t]+/g, '_').trim().slice(0, 80) || '未命名';
+  return s.replace(/[\\/:*?"<>|#%\n\r\t]+/g, '_').replace(/\s+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 80) || '未命名';
 }
 
 export async function svgToPng(svg: string, width: number, height: number, scale: number): Promise<Blob> {
