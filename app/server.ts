@@ -176,6 +176,7 @@ export function makeServer(service: Service, port = PORT) {
     ['GET', /^\/api\/projects\/([^/]+)\/metadata\/categories$/, (m, _b, url) => service.metadataCategories(m[1], url.searchParams.get('column') ?? '')],
     ['DELETE', /^\/api\/projects\/([^/]+)\/metadata$/, (m) => (service.removeMetadata(m[1]), { ok: true })],
     ['POST', /^\/api\/projects\/([^/]+)\/trim$/, (m, b) => (service.trimAlignment(m[1], Number(b.maxGap)), { ok: true })],
+    ['POST', /^\/api\/projects\/([^/]+)\/trimal$/, (m, b) => service.startTrimal(m[1], ['automated1', 'gappyout', 'strict'].includes(b.mode) ? b.mode : 'automated1')],
     ['POST', /^\/api\/projects\/([^/]+)\/untrim$/, (m) => (service.restoreAlignment(m[1]), { ok: true })],
     ['GET', /^\/api\/projects\/([^/]+)\/distances$/, (m, _b, url) => {
       const d = service.distances(m[1], (url.searchParams.get('model') ?? 'p') as any, (url.searchParams.get('gaps') ?? 'pairwise') as any);

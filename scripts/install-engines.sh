@@ -5,6 +5,7 @@
 set -euo pipefail
 IQTREE_VERSION="${IQTREE_VERSION:-3.1.4}"
 MAFFT_VERSION="${MAFFT_VERSION:-7.525}"
+TRIMAL_VERSION="${TRIMAL_VERSION:-1.5.1}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENG="$ROOT/engines"
 WORK="$(mktemp -d)"
@@ -13,10 +14,10 @@ mkdir -p "$ENG"
 
 os="$(uname -s)"; arch="$(uname -m)"
 case "$os-$arch" in
-  Darwin-arm64) iq="iqtree-$IQTREE_VERSION-macOS-arm.zip" ;;
-  Darwin-x86_64) iq="iqtree-$IQTREE_VERSION-macOS-intel.zip" ;;
-  Linux-aarch64) iq="iqtree-$IQTREE_VERSION-Linux-arm.tar.gz" ;;
-  Linux-x86_64) iq="iqtree-$IQTREE_VERSION-Linux-intel.tar.gz" ;;
+  Darwin-arm64) iq="iqtree-$IQTREE_VERSION-macOS-arm.zip"; tr="trimAl_MacOS_aarch64" ;;
+  Darwin-x86_64) iq="iqtree-$IQTREE_VERSION-macOS-intel.zip"; tr="trimAl_MacOS_x86-64" ;;
+  Linux-aarch64) iq="iqtree-$IQTREE_VERSION-Linux-arm.tar.gz"; tr="trimAl_Linux_aarch64" ;;
+  Linux-x86_64) iq="iqtree-$IQTREE_VERSION-Linux-intel.tar.gz"; tr="trimAl_Linux_x86-64" ;;
   *) echo "暂不支持自动安装：$os $arch。请手动安装 IQ-TREE 和 MAFFT 并放到 PATH 中。"; exit 1 ;;
 esac
 
@@ -37,4 +38,11 @@ tar xzf "$WORK/mafft.tgz" -C "$WORK"
 rm -rf "$ENG/mafft"; mkdir -p "$ENG/mafft"
 cp -R "$WORK/mafft-inst/bin" "$WORK/mafft-inst/libexec" "$ENG/mafft/"
 MAFFT_BINARIES="$ENG/mafft/libexec/mafft" "$ENG/mafft/bin/mafft" --version 2>&1 | head -1
+echo "→ 下载 trimAl $TRIMAL_VERSION ($tr)"
+curl -fsSL -o "$WORK/trimal.zip" "https://github.com/inab/trimal/releases/download/v$TRIMAL_VERSION/$tr.zip"
+unzip -q -o "$WORK/trimal.zip" -d "$WORK/trimal"
+tb="$(find "$WORK/trimal" -type f -name trimal | head -1)"
+cp "$tb" "$ENG/trimal"; chmod +x "$ENG/trimal"
+xattr -d com.apple.quarantine "$ENG/trimal" 2>/dev/null || true
+"$ENG/trimal" --version | head -1
 echo "✓ 引擎已安装到 $ENG"

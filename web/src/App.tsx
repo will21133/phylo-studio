@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, readFileText, safeFileName, setDesktopMode, type Info, type ProjectSummaryItem } from './api.ts';
+import { engineLabel } from './api.ts';
 import {
   Button,
   Modal,
@@ -300,7 +301,7 @@ function StartPage({ info }: { info: Info | null }) {
         <span className="spacer" />
         {info?.engines.map((e) => (
           <span key={e.name} className={e.path ? '' : 'warn'}>
-            {e.name === 'mafft' ? 'MAFFT' : 'IQ-TREE'} {e.path ? e.version : '未安装'}
+            {engineLabel(e.name)} {e.path ? e.version : '未安装'}
           </span>
         ))}
       </footer>
@@ -351,7 +352,7 @@ function Settings({ info, onClose }: { info: Info | null; onClose: () => void })
           <tbody>
             {info?.engines.map((e) => (
               <tr key={e.name}>
-                <th>{e.name === 'mafft' ? 'MAFFT' : 'IQ-TREE'}</th>
+                <th>{engineLabel(e.name)}</th>
                 <td>{e.path ? <>{e.version} <span className="muted mono small">{e.path}</span></> : <span className="warn">未安装，将使用内置方法</span>}</td>
               </tr>
             ))}
@@ -461,7 +462,7 @@ function About({ info, onClose }: { info: Info | null; onClose: () => void }) {
           <tbody>
             {info?.engines.map((e) => (
               <tr key={e.name}>
-                <th>{e.name === 'mafft' ? 'MAFFT' : 'IQ-TREE'}</th>
+                <th>{engineLabel(e.name)}</th>
                 <td>{e.version ?? '未安装'}</td>
               </tr>
             ))}

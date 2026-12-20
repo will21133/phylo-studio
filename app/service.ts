@@ -15,7 +15,7 @@ import type { Project, TreeRecord, BuildParams, HistoryEntry, Alignment } from '
 import { SCHEMA_VERSION } from '../core/model.ts';
 import { Store } from './store.ts';
 import { JobManager, workerRunner, type JobInfo } from './jobs.ts';
-import { runMafft, runIqtree, detectEngines, validateIqtreeParams } from './engines.ts';
+import { runMafft, runIqtree, runTrimal, detectEngines, validateIqtreeParams, type TrimalMode } from './engines.ts';
 
 export type Actor = 'user' | 'ai';
 const MAX_HISTORY = 500;
@@ -199,10 +199,45 @@ export class Service {
       }
       p.alignment.untrimmed = base;
       p.alignment.sequences = sequences;
-      p.alignment.trim = { maxGap: maxGapPercent / 100, removed, originalLength: base[0].seq.length };
+      p.alignment.trim = { method: 'gap', maxGap: maxGapPercent / 100, removed, originalLength: base[0].seq.length };
       p.alignment.hash = hashString(sequences.map((x) => x.name + '\n' + x.seq).join('\n'));
       log(p, source, `修剪比对：删除缺口比例超过 ${maxGapPercent}% 的 ${removed} 列，剩余 ${sequences[0].seq.length} 列`);
     }).project;
+  }
+
+  /** 用 trimAl 修剪比对（后台任务）。总是基于修剪前的原始比对。 */
+  startTrimal(id: string, mode: TrimalMode, source: Actor = 'user'): JobInfo {
+    const p = this.store.read(id);
+    if (!p.alignment || (p.dataset && p.alignment.datasetHash !== p.dataset.hash)) throw new UserError('需要先完成比对。');
+    const base = p.alignment.untrimmed ?? p.alignment.sequences;
+    const baseHash = p.alignment.hash;
+    return this.jobs.start<{ keep: number[]; version: string | null }>(
+      id,
+      'trim',
+      `trimAl 修剪（${mode}）`,
+      () => {
+        const r = runTrimal(base, mode);
+        return { promise: r.promise, cancel: r.handle.cancel };
+      },
+      (res) => {
+        let note = '';
+        this.store.update(id, (q) => {
+          if (!q.alignment || q.alignment.hash !== baseHash) throw new UserError('修剪期间比对被修改了，结果已丢弃。');
+          const L = base[0].seq.length;
+          const keepSet = res.keep;
+          const sequences = base.map((s) => ({ name: s.name, seq: keepSet.map((j) => s.seq[j]).join('') }));
+          const empty = sequences.filter((s) => s.seq.replace(/[-?]/g, '') === '');
+          if (empty.length) throw new UserError(`修剪后序列“${empty[0].name}”${empty.length > 1 ? `等 ${empty.length} 条` : ''}变成了全是缺口，结果未采用。可以换用 gappyout 模式，或先删除覆盖度很低的序列。`);
+          q.alignment.untrimmed = base;
+          q.alignment.sequences = sequences;
+          q.alignment.trim = { method: 'trimal', mode, version: res.version ?? undefined, maxGap: 0, removed: L - keepSet.length, originalLength: L };
+          q.alignment.hash = hashString(sequences.map((x) => x.name + '\n' + x.seq).join('\n'));
+          log(q, source, `trimAl（${mode}）修剪比对：删除 ${L - keepSet.length} 列，剩余 ${keepSet.length} 列`);
+          note = `删除 ${L - keepSet.length} 列，剩余 ${keepSet.length} 列`;
+        });
+        return note;
+      },
+    );
   }
 
   restoreAlignment(id: string, source: Actor = 'user'): Project {

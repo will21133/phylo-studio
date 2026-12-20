@@ -22,9 +22,13 @@ async function req<T = any>(method: string, path: string, body?: unknown): Promi
 }
 
 export interface EngineInfo {
-  name: 'mafft' | 'iqtree';
+  name: 'mafft' | 'iqtree' | 'trimal';
   path: string | null;
   version: string | null;
+}
+
+export function engineLabel(name: string): string {
+  return name === 'mafft' ? 'MAFFT' : name === 'iqtree' ? 'IQ-TREE' : name === 'trimal' ? 'trimAl' : name;
 }
 
 export interface Info {
@@ -48,7 +52,7 @@ export interface ProjectSummaryItem {
 export interface Job {
   id: string;
   projectId: string;
-  kind: 'align' | 'build' | 'fetch';
+  kind: 'align' | 'build' | 'fetch' | 'trim';
   title: string;
   status: 'running' | 'done' | 'failed' | 'cancelled';
   progress: number;
@@ -94,7 +98,7 @@ export interface Summary {
     strategy?: 'auto' | 'linsi' | 'fftns2';
     engineVersion?: string;
     stale: boolean;
-    trim: null | { maxGap: number; removed: number; originalLength: number };
+    trim: null | { method?: 'gap' | 'trimal'; maxGap: number; mode?: string; version?: string; removed: number; originalLength: number };
     length?: number;
     gapColumns?: number;
     variableSites?: number;
@@ -152,6 +156,7 @@ export const api = {
     req<{ columns: string[]; rows: number; matched: number; total: number; unmatchedTaxa: string[]; unusedRows: string[] }>('POST', `/api/projects/${id}/metadata`, { text, fileName }),
   removeMetadata: (id: string) => req('DELETE', `/api/projects/${id}/metadata`),
   trim: (id: string, maxGap: number) => req('POST', `/api/projects/${id}/trim`, { maxGap }),
+  trimal: (id: string, mode: string) => req<Job>('POST', `/api/projects/${id}/trimal`, { mode }),
   untrim: (id: string) => req('POST', `/api/projects/${id}/untrim`),
   distances: (id: string, model: string, gaps: string) =>
     req<{ names: string[]; matrix: (number | null)[][] | null; failures: number; tooLarge?: boolean }>('GET', `/api/projects/${id}/distances?model=${model}&gaps=${gaps}`),

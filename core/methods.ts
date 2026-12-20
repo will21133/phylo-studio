@@ -38,11 +38,20 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
       }
     }
     if (aln?.trim && (!tree.alignmentHash || tree.alignmentHash === aln.hash)) {
-      s.push(
-        zh
-          ? `比对中缺口比例超过 ${Math.round(aln.trim.maxGap * 100)}% 的列被删除（共删除 ${aln.trim.removed} 列）。`
-          : `Alignment columns with more than ${Math.round(aln.trim.maxGap * 100)}% gaps were removed (${aln.trim.removed} columns).`,
-      );
+      if (aln.trim.method === 'trimal') {
+        s.push(
+          zh
+            ? `比对使用 trimAl ${aln.trim.version ?? ''}（${aln.trim.mode} 模式）修剪，删除 ${aln.trim.removed} 列。`
+            : `The alignment was trimmed with trimAl ${aln.trim.version ?? ''} (${aln.trim.mode} mode), removing ${aln.trim.removed} columns.`,
+        );
+        refs.push('Capella-Gutiérrez S, Silla-Martínez JM, Gabaldón T (2009) trimAl: a tool for automated alignment trimming in large-scale phylogenetic analyses. Bioinformatics 25:1972–1973.');
+      } else {
+        s.push(
+          zh
+            ? `比对中缺口比例超过 ${Math.round(aln.trim.maxGap * 100)}% 的列被删除（共删除 ${aln.trim.removed} 列）。`
+            : `Alignment columns with more than ${Math.round(aln.trim.maxGap * 100)}% gaps were removed (${aln.trim.removed} columns).`,
+        );
+      }
     }
     if (tree.nSites) {
       s.push(zh ? `比对长度为 ${tree.nSites} 个位点。` : `The alignment comprised ${tree.nSites} sites.`);

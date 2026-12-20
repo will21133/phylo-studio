@@ -26,7 +26,7 @@ export interface Alignment {
   datasetHash: string;
   hash: string;
   /** 修剪信息：删掉了缺口比例过高的列 */
-  trim?: { maxGap: number; removed: number; originalLength: number };
+  trim?: { method?: 'gap' | 'trimal'; maxGap: number; mode?: string; version?: string; removed: number; originalLength: number };
   /** 修剪前的比对，用于恢复 */
   untrimmed?: Seq[];
 }

@@ -6,7 +6,7 @@ export type JobStatus = 'running' | 'done' | 'failed' | 'cancelled';
 export interface JobInfo {
   id: string;
   projectId: string;
-  kind: 'align' | 'build' | 'fetch';
+  kind: 'align' | 'build' | 'fetch' | 'trim';
   title: string;
   status: JobStatus;
   progress: number;

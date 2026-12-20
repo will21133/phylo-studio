@@ -8,7 +8,7 @@ import { keyOfNode, type RenderResult } from '../core/render.ts';
 import type { StyleCommand } from '../core/style.ts';
 import { APP_VERSION } from '../core/model.ts';
 import { Service } from '../app/service.ts';
-import { locateMafft, locateIqtree } from '../app/engines.ts';
+import { locateMafft, locateIqtree, locateTrimal } from '../app/engines.ts';
 
 /**
  * Phylo Studio 的 MCP 服务。
@@ -162,12 +162,22 @@ export function createMcpServer(service: Service): McpServer {
     'trim_alignment',
     {
       title: '修剪比对',
-      description: '删除缺口比例超过阈值的列（例如 50 表示删除超过一半序列是缺口的列）。可以用 restore=true 恢复修剪前的比对。修剪后需要重新建树。',
-      inputSchema: { project_id: pid, max_gap_percent: z.number().min(0).max(99).optional(), restore: z.boolean().optional() },
+      description:
+        '修剪比对中不可靠的列。method=trimal（推荐，trimal_mode：automated1 / gappyout / strict）或 method=gap（删除缺口比例超过 max_gap_percent 的列）。restore=true 恢复修剪前的比对。修剪总是基于原始比对；修剪后需要重新建树。',
+      inputSchema: {
+        project_id: pid,
+        method: z.enum(['trimal', 'gap']).optional(),
+        trimal_mode: z.enum(['automated1', 'gappyout', 'strict']).optional(),
+        max_gap_percent: z.number().min(0).max(99).optional(),
+        restore: z.boolean().optional(),
+      },
     },
-    wrap(({ project_id, max_gap_percent, restore }: { project_id: string; max_gap_percent?: number; restore?: boolean }) => {
+    wrap(async ({ project_id, method, trimal_mode, max_gap_percent, restore }: { project_id: string; method?: 'trimal' | 'gap'; trimal_mode?: 'automated1' | 'gappyout' | 'strict'; max_gap_percent?: number; restore?: boolean }) => {
       if (restore) service.restoreAlignment(project_id, AI);
-      else service.trimAlignment(project_id, max_gap_percent ?? 50, AI);
+      else if ((method ?? (locateTrimal() ? 'trimal' : 'gap')) === 'trimal') {
+        const j = service.startTrimal(project_id, trimal_mode ?? 'automated1', AI);
+        await waitAndReport(j.id, 300);
+      } else service.trimAlignment(project_id, max_gap_percent ?? 50, AI);
       return { done: true, alignment: service.summary(project_id).alignment };
     }),
   );

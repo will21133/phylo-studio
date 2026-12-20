@@ -11,7 +11,7 @@ import { parseNewick, toNewick, collectSplits, leafNames, type TNode } from '../
 const APP_ROOT = process.env.PHYLO_APP_ROOT || join(dirname(fileURLToPath(import.meta.url)), '..');
 
 export interface EngineInfo {
-  name: 'mafft' | 'iqtree';
+  name: 'mafft' | 'iqtree' | 'trimal';
   path: string | null;
   version: string | null;
 }
@@ -79,6 +79,12 @@ export function locateMafft(): Tool | null {
   return p ? { bin: p, pre: [], env: {} } : null;
 }
 
+export function locateTrimal(): string | null {
+  const p = join(enginesDir(), IS_WIN ? 'trimal.exe' : 'trimal');
+  if (existsSync(p) && (IS_WIN || isExec(p))) return p;
+  return findOnPath(['trimal']);
+}
+
 export function locateIqtree(): string | null {
   const dir = enginesDir();
   for (const n of ['iqtree3', 'iqtree2', 'iqtree']) {
@@ -129,9 +135,17 @@ export async function detectEngines(force = false): Promise<EngineInfo[]> {
     const mm = /version\s+(\d+\.\d+(\.\d+)?)/i.exec(o);
     iv = mm ? 'v' + mm[1] : null;
   }
+  const tr = locateTrimal();
+  let tv: string | null = null;
+  if (tr) {
+    const o = await runCapture(tr, ['--version']);
+    const mm = /v(\d+\.\d+)/.exec(o);
+    tv = mm ? 'v' + mm[1] : null;
+  }
   const info: EngineInfo[] = [
     { name: 'mafft', path: m?.bin ?? null, version: mv },
     { name: 'iqtree', path: iq, version: iv },
+    { name: 'trimal', path: tr, version: tv },
   ];
   cache = { at: Date.now(), info };
   return info;
@@ -376,6 +390,46 @@ export function runIqtree(
         version: info.find((e) => e.name === 'iqtree')?.version ?? null,
         warnings,
       };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  })();
+  return {
+    promise,
+    handle: {
+      cancel: () => {
+        cancelled = true;
+        (proc as Proc | null)?.child.kill('SIGTERM');
+      },
+    },
+  };
+}
+
+// ---------------- trimAl ----------------
+
+export type TrimalMode = 'automated1' | 'gappyout' | 'strict';
+
+/** 运行 trimAl，只读取它保留的列号，再从原始比对中取出这些列（保证序列内容和名字不变） */
+export function runTrimal(seqs: Seq[], mode: TrimalMode): { promise: Promise<{ keep: number[]; version: string | null }>; handle: RunHandle } {
+  const bin = locateTrimal();
+  if (!bin) throw new UserError('没有找到 trimAl。请改用“按缺口比例”修剪，或安装 trimAl 后重试。');
+  if (!['automated1', 'gappyout', 'strict'].includes(mode)) throw new UserError('不认识的 trimAl 模式。');
+  const dir = mkdtempSync(join(tmpdir(), 'phylo-trimal-'));
+  let cancelled = false;
+  let proc: Proc | null = null;
+  const promise = (async () => {
+    try {
+      writeFileSync(join(dir, 'in.fa'), toFasta(seqs.map((s, i) => ({ name: safeId(i), seq: s.seq }))));
+      proc = runProc(bin, ['-in', 'in.fa', '-out', 'out.fa', '-fasta', '-' + mode, '-colnumbering'], dir, {});
+      const { code, stdout, stderr } = await proc.promise;
+      if (cancelled) throw new UserError('已取消。');
+      const m = /#ColumnsMap\s+([\d,\s]*)/.exec(stdout);
+      if (code !== 0 || !m) throw new UserError(`trimAl 运行失败。${(stderr || stdout).split('\n').filter((l) => /error/i.test(l)).slice(0, 2).join(' ')}`.trim());
+      const L = seqs[0]?.seq.length ?? 0;
+      const keep = m[1].split(',').map((x) => parseInt(x.trim(), 10)).filter((x) => Number.isInteger(x) && x >= 0 && x < L);
+      if (!keep.length) throw new UserError('trimAl 删除了所有列，请换一种模式。');
+      const info = await detectEngines();
+      return { keep, version: info.find((e) => e.name === 'trimal')?.version ?? null };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

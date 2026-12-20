@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, readFileText, safeFileName, type Info, type Job, type Summary, type TreeInfo } from './api.ts';
+import { engineLabel } from './api.ts';
 import {
   Button,
   Modal,
@@ -82,6 +83,7 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
             toast.ok(`${done.title}完成`);
             if (done.note) toast.info(done.note);
             if (done.kind === 'fetch') onView('sequences');
+            if (done.kind === 'trim') onView('alignment');
             if (done.kind === 'build') onView('tree');
             if (done.kind === 'align') onView('alignment');
           }
@@ -275,7 +277,7 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
       />
       {dlg === 'align' && <AlignDialog s={s} info={info} onClose={() => setDlg(null)} onJob={onJob} />}
       {dlg === 'build' && <BuildDialog s={s} info={info} onClose={() => setDlg(null)} onJob={onJob} />}
-      {dlg === 'trim' && <TrimDialog s={s} onClose={() => setDlg(null)} reload={reload} />}
+      {dlg === 'trim' && <TrimDialog s={s} info={info} onClose={() => setDlg(null)} reload={reload} onJob={onJob} />}
       {dlg === 'ncbi' && <NcbiDialog s={s} onClose={() => setDlg(null)} onJob={onJob} />}
       {dialog.node}
     </div>
@@ -413,7 +415,7 @@ function StatusBar({ s, job, info }: { s: Summary; job: Job | null; info: Info |
       {s.alignment && !s.alignment.stale && <span>比对 {s.alignment.length} 列</span>}
       {info?.engines.map((e) => (
         <span key={e.name} className={e.path ? 'muted' : 'warn'}>
-          {e.name === 'mafft' ? 'MAFFT' : 'IQ-TREE'} {e.path ? e.version : '未安装'}
+          {engineLabel(e.name)} {e.path ? e.version : '未安装'}
         </span>
       ))}
     </footer>
@@ -1074,10 +1076,24 @@ function BuildDialog({ s, info, onClose, onJob }: { s: Summary; info: Info | nul
   );
 }
 
-function TrimDialog({ s, onClose, reload }: { s: Summary; onClose: () => void; reload: () => Promise<void> }) {
+function TrimDialog({ s, info, onClose, reload, onJob }: { s: Summary; info: Info | null; onClose: () => void; reload: () => Promise<void>; onJob: (j: Job) => void }) {
   const a = s.alignment!;
-  const [pct, setPct] = useState(a.trim ? Math.round(a.trim.maxGap * 100) : 50);
+  const hasTrimal = !!info?.engines.find((e) => e.name === 'trimal')?.path;
+  const [method, setMethod] = useState<'trimal' | 'gap'>(a.trim?.method === 'gap' || !hasTrimal ? 'gap' : 'trimal');
+  const [mode, setMode] = useState(a.trim?.mode ?? 'automated1');
+  const [pct, setPct] = useState(a.trim?.method === 'gap' ? Math.round(a.trim.maxGap * 100) : 50);
   const toast = useToast();
+  const apply = async () => {
+    if (method === 'trimal') {
+      onJob(await api.trimal(s.id, mode));
+      onClose();
+      return;
+    }
+    await api.trim(s.id, pct);
+    toast.ok('已修剪比对');
+    await reload();
+    onClose();
+  };
   return (
     <Modal
       title="修剪比对"
@@ -1099,27 +1115,32 @@ function TrimDialog({ s, onClose, reload }: { s: Summary; onClose: () => void; r
             </Button>
           )}
           <Button onClick={onClose}>取消</Button>
-          <Button
-            kind="primary"
-            onClick={async () => {
-              await api.trim(s.id, pct);
-              toast.ok('已修剪比对');
-              await reload();
-              onClose();
-            }}
-          >
+          <Button kind="primary" onClick={apply}>
             修剪
           </Button>
         </>
       }
     >
-      <label className="row gap">
-        删除缺口比例 {'>'}
-        <input className="input input-small" type="number" min={0} max={99} value={pct} onChange={(e) => setPct(Math.max(0, Math.min(99, Number(e.target.value) || 0)))} style={{ width: 70 }} />% 的列
-      </label>
+      <div className="form-section">
+        <Radio checked={method === 'trimal'} disabled={!hasTrimal} onChange={() => setMethod('trimal')} title={`trimAl ${info?.engines.find((e) => e.name === 'trimal')?.version ?? '（未安装）'}`} />
+        {method === 'trimal' && (
+          <select className="input" style={{ margin: '2px 0 8px 24px', width: 'calc(100% - 24px)' }} value={mode} onChange={(e) => setMode(e.target.value)}>
+            <option value="automated1">automated1（自动选择）</option>
+            <option value="gappyout">gappyout（只看缺口）</option>
+            <option value="strict">strict（严格）</option>
+          </select>
+        )}
+        <Radio checked={method === 'gap'} onChange={() => setMethod('gap')} title="按缺口比例" />
+        {method === 'gap' && (
+          <label className="row gap" style={{ margin: '2px 0 0 24px' }}>
+            删除缺口比例 {'>'}
+            <input className="input input-small" type="number" min={0} max={99} value={pct} onChange={(e) => setPct(Math.max(0, Math.min(99, Number(e.target.value) || 0)))} style={{ width: 70 }} />% 的列
+          </label>
+        )}
+      </div>
       {a.trim && (
         <div className="form-hint">
-          已删除 {a.trim.removed} / {a.trim.originalLength} 列
+          当前：{a.trim.method === 'trimal' ? `trimAl ${a.trim.mode}` : `缺口 > ${Math.round(a.trim.maxGap * 100)}%`}，已删除 {a.trim.removed} / {a.trim.originalLength} 列
         </div>
       )}
     </Modal>

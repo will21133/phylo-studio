@@ -11,6 +11,7 @@ import { parseNewick, compareTrees, pruneTree, leafNames } from '../core/tree.ts
 import { trimGappyColumns } from '../core/trim.ts';
 import { EXAMPLE_TRUE_TREE } from '../core/simulate.ts';
 import { UserError } from '../core/util.ts';
+import { locateTrimal } from '../app/engines.ts';
 
 let dir: string;
 let svc: Service;
@@ -199,4 +200,32 @@ test('HTTP：保存导出文件（桌面版）只能写到导出文件夹，不�
     s.close();
     delete process.env.PHYLO_EXPORT_DIR;
   }
+});
+
+test('trimAl（真实引擎）：只用它选出的列号，序列内容不变；方法描述写明版本和模式', { skip: !locateTrimal() ? '未安装 trimAl' : false }, async () => {
+  const p = svc.createProject('trimAl');
+  svc.importSequences(p.id, '>a\nACGT--ACGTACGTTT\n>b\nACGTA-ACGTACGTAA\n>c\nAC-TA-ACGTTCGTAA\n>d\nACGTA-ACG--CGTAT\n>e\nACGTAAACGTACGTAT\n', 'x.fa');
+  const before = svc.store.read(p.id).alignment!.sequences;
+  const j = svc.startTrimal(p.id, 'gappyout');
+  const done = await svc.jobs.wait(j.id, 60_000);
+  assert.equal(done.status, 'done', done.error);
+  const a = svc.store.read(p.id).alignment!;
+  assert.equal(a.trim?.method, 'trimal');
+  assert.ok(a.trim!.removed > 0);
+  // 每条修剪后的序列都是原序列按同一组列取出来的
+  const L = before[0].seq.length;
+  const cols: number[] = [];
+  for (let k = 0, j2 = 0; k < L && j2 < a.sequences[0].seq.length; k++) {
+    if (before.every((s, i) => s.seq[k] === a.sequences[i].seq[j2])) {
+      cols.push(k);
+      j2++;
+    }
+  }
+  assert.equal(cols.length, a.sequences[0].seq.length);
+  await svc.jobs.wait(svc.startBuild(p.id, { method: 'nj', model: 'p', gaps: 'pairwise', replicates: 0, seed: 1 }).id, 60_000);
+  const m = svc.methods(p.id, 'en');
+  assert.match(m.text, /trimAl v1\.\d+ \(gappyout mode\)/);
+  assert.ok(m.refs.some((r) => r.includes('Capella-Gutiérrez')));
+  svc.restoreAlignment(p.id);
+  assert.deepEqual(svc.store.read(p.id).alignment!.sequences, before);
 });
