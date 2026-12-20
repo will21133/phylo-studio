@@ -36,6 +36,11 @@ test('匹配：大小写、下划线、GenBank 登录号', () => {
   assert.equal(r.values.get('MN908947.3 Severe acute respiratory syndrome')?.region, 'Asia');
   assert.deepEqual(r.unmatchedTaxa, ['Pan troglodytes']);
   assert.deepEqual(r.unusedRows, ['unused']);
+  // 普通名字的第一个词不能被当成登录号（曾经的 bug：Taxon A…J 全部错配到同一行）
+  const m2 = buildMetaTable('name,x\nTaxon_A,1\n', 't');
+  assert.deepEqual([...matchMeta(m2, ['Taxon A', 'Taxon B', 'Taxon C']).values.keys()], ['Taxon A']);
+  const m3 = buildMetaTable('name,x\nNC_045512,1\n', 't');
+  assert.equal(matchMeta(m3, ['NC_045512.2 Severe acute']).values.size, 1);
 });
 
 test('配色：分类稳定排序、自定义颜色、缺失为灰色；多值数字为渐变', () => {

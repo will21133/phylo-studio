@@ -82,9 +82,11 @@ const norm = (s: string) =>
     .replace(/[_\s]+/g, ' ')
     .trim();
 /** GenBank 风格名字的登录号部分：“MN908947.3 Severe ...” → “mn908947” */
+const ACCESSION_RE = /^[a-z]{1,6}_?\d{4,}(\.\d+)?$/;
 const accession = (s: string) => {
-  const first = norm(s).split(/[ |]/)[0] ?? '';
-  return first.replace(/\.\d+$/, '');
+  const first = s.trim().toLowerCase().replace(/^['"]/, '').split(/[\s|]/)[0] ?? '';
+  // 只有像真正登录号的词才参与（如 MN908947、NC_045512.2），避免“Taxon A”“Taxon B”都取到“taxon”
+  return ACCESSION_RE.test(first) ? first.replace(/\.\d+$/, '') : '';
 };
 
 /** 把表格行匹配到树上的物种名，返回 物种名 → 各列值 */
@@ -100,7 +102,8 @@ export function matchMeta(meta: MetaTable, taxa: string[]): { values: Map<string
   const values = new Map<string, Record<string, string>>();
   const unmatchedTaxa: string[] = [];
   for (const t of taxa) {
-    const r = byNorm.get(norm(t)) ?? byAcc.get(accession(t));
+    const acc = accession(t);
+    const r = byNorm.get(norm(t)) ?? (acc ? byAcc.get(acc) : undefined);
     if (!r) {
       unmatchedTaxa.push(t);
       continue;
