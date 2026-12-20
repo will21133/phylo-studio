@@ -19,6 +19,9 @@ export function methodsText(p: Project, tree: TreeRecord, lang: 'zh' | 'en'): { 
   if (tree.source === 'imported') {
     s.push(zh ? `系统发育树从外部文件导入，包含 ${nTaxa} 个分类单元。` : `The phylogenetic tree (${nTaxa} taxa) was imported from an external file.`);
   } else {
+    if (ds && /NCBI/.test(ds.sourceName)) {
+      s.push(zh ? '序列从 NCBI GenBank 下载（登录号见树图中的物种名称）。' : 'Sequences were retrieved from NCBI GenBank (accession numbers are given in the tip labels).');
+    }
     if (aln) {
       if (aln.method === 'mafft') {
         s.push(

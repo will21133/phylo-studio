@@ -2,15 +2,17 @@
 
 开源的分子进化分析软件：导入序列、多序列比对、建树、编辑树图、导出论文图片和方法描述，在一个程序里完成。可以通过 MCP 让 AI 助手直接操作。
 
-- 比对：MAFFT（自动 / L-INS-i / FFT-NS-2），无引擎时使用内置比对
+- 数据：FASTA / PHYLIP / NEXUS / MEGA 文件，或按登录号从 NCBI 下载（自动命名为“物种名 + 登录号”）
+- 比对：MAFFT（自动 / L-INS-i / FFT-NS-2），trimAl 修剪（automated1 / gappyout / strict）；无引擎时使用内置方法
 - 建树：IQ-TREE 最大似然（ModelFinder 自动选模型，UFBoot 或标准自展），邻接法（p / JC69 / K2P / Poisson）
 - 树图：矩形与圆形布局、上色、改名、分组标签、折叠、翻转、外类群或中点定根，全部可撤销
+- 注释：导入表格（第一列物种名，支持 GenBank 登录号匹配），按列给物种和同组分支上色，色带与图例自动生成
 - 输出：SVG / PNG（期刊单双栏尺寸、150–600 dpi，提示印刷字号）、Newick、FASTA、距离矩阵 CSV、中英文方法描述与参考文献
 - 本地运行，数据不离开本机
 
 ## 下载安装
 
-安装包已包含 MAFFT、IQ-TREE 和运行环境，不需要另外安装任何东西。
+安装包已包含 MAFFT、IQ-TREE、trimAl 和运行环境，不需要另外安装任何东西。
 
 **macOS（Apple 芯片）**：打开 `Phylo Studio 0.1.0.dmg`，把 Phylo Studio 拖进“应用程序”。安装包未经 Apple 公证，第一次打开时请在“应用程序”中右键点击 Phylo Studio，选择“打开”。
 
@@ -55,7 +57,9 @@
 |---|---|
 | `list_projects` / `create_project` / `get_project` | 管理和查看项目 |
 | `import_sequences` / `load_example` | 导入（替换或追加）序列 |
-| `align` / `trim_alignment` | 多序列比对、修剪 |
+| `fetch_ncbi` | 按登录号从 NCBI 下载序列 |
+| `align` / `trim_alignment` | 多序列比对、修剪（trimAl 或按缺口比例） |
+| `import_metadata` / `color_by_column` / `set_strips` | 注释表：按列上色、色带 |
 | `build_tree` / `get_job` / `cancel_job` | 建树与后台任务 |
 | `get_tree` / `export_newick` / `compare_trees` / `get_distance_matrix` | 读取与分析 |
 | `color_clade` / `clear_color` / `rename_taxon` / `label_clade` / `collapse_clade` / `set_root` / `set_display` / `undo` | 编辑树图（按物种名指定，自动定位到所在分支） |
@@ -69,7 +73,7 @@ AI 的每一步都会实时显示在软件中，记录在“操作记录”里�
 
 ```bash
 npm install
-npm run engines   # 下载 IQ-TREE、编译 MAFFT 到 engines/
+npm run engines   # 下载 IQ-TREE 和 trimAl、编译 MAFFT 到 engines/
 npm run app       # 构建界面并在浏览器中打开
 ```
 
@@ -80,7 +84,7 @@ npm run desktop       # macOS：生成 .app 和 .dmg
 ```
 
 ```powershell
-npm run engines:win   # Windows：下载 IQ-TREE 和 MAFFT Windows 版
+npm run engines:win   # Windows：下载 IQ-TREE、MAFFT 和 trimAl 的 Windows 版
 npm run desktop:win   # Windows：生成 NSIS 安装程序
 ```
 
@@ -107,4 +111,4 @@ tests/      测试
 
 ## 许可证
 
-GPL-3.0-or-later。随附的 MAFFT（BSD）与 IQ-TREE（GPL-2）遵循各自的许可证，发表论文时请按其要求引用。
+GPL-3.0-or-later。随附的 MAFFT（BSD）、IQ-TREE（GPL-2）与 trimAl（GPL-3）遵循各自的许可证，发表论文时请按其要求引用。

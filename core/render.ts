@@ -28,6 +28,8 @@ export interface RenderedNode {
   collapsed: boolean;
   color?: string;
   length?: number;
+  /** 注释表中这个物种的各列值 */
+  meta?: Record<string, string>;
 }
 
 export interface RenderResult {
@@ -710,6 +712,7 @@ export function renderTree(
       collapsed: w.collapsed,
       color: w.color,
       length: w.t.length,
+      meta: w.realLeaf && metaVals ? metaVals.get(w.t.name ?? '') : undefined,
     });
   }
 

@@ -49,6 +49,7 @@ writeFileSync(
     `- Node.js ${process.version} — MIT License — https://nodejs.org`,
     '- MAFFT — BSD License — https://mafft.cbrc.jp/alignment/software/license.txt',
     '- IQ-TREE — GNU GPL v2 — https://github.com/iqtree/iqtree3',
+    '- trimAl — GNU GPL v3 — https://github.com/inab/trimal',
     '- React, Model Context Protocol SDK, zod — MIT License',
     '',
   ].join('\n'),

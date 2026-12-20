@@ -510,6 +510,14 @@ function SelectionPanel({ r, n, style, run, onClose, onOutgroup }: { r: Rendered
         {leaf && n.label !== n.name && <Row label="原始名称"><span className="selectable">{n.name}</span></Row>}
         {!leaf && n.support !== undefined && <Row label="支持度">{n.support}</Row>}
         {n.length !== undefined && <Row label="分支长度">{Number(n.length.toPrecision(4))}</Row>}
+        {n.meta &&
+          Object.entries(n.meta)
+            .slice(0, 12)
+            .map(([k, v]) => (
+              <Row key={k} label={k}>
+                <span className="selectable">{v || '—'}</span>
+              </Row>
+            ))}
         <Row label="颜色">
           <ColorPicker value={style.colors[key]} onPick={(c) => run([{ op: 'setColor', key, color: c }])} />
         </Row>

@@ -126,6 +126,7 @@ export interface RenderNode {
   color?: string;
   length?: number;
   key?: string;
+  meta?: Record<string, string>;
 }
 
 export interface Rendered {

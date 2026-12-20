@@ -498,11 +498,11 @@ function Help({ onClose }: { onClose: () => void }) {
         <div>
           <div className="form-section-title">基本流程</div>
           <ol className="help-list">
-            <li>导入序列（FASTA、PHYLIP、NEXUS、MEGA），可以直接拖进窗口。</li>
-            <li>分析 → 多序列比对。需要时用“修剪比对”去掉缺口过多的列。</li>
-            <li>分析 → 建树。推荐最大似然法（IQ-TREE）。</li>
-            <li>在树上点选分支或物种，在右侧面板或右键菜单中编辑。</li>
-            <li>文件 → 导出图片；“方法描述”可直接复制到论文。</li>
+            <li>导入序列：拖入 FASTA / PHYLIP / NEXUS / MEGA 文件，或在“序列”页用登录号从 NCBI 下载。</li>
+            <li>比对：MAFFT（自动 / L-INS-i / FFT-NS-2）。需要时用 trimAl 修剪不可靠的列。</li>
+            <li>建树：最大似然（IQ-TREE，自动选模型 + UFBoot）或邻接法。</li>
+            <li>树图：点选、右键编辑；在“注释”中导入表格（第一列物种名），按列上色、加色带和图例。</li>
+            <li>结果：复制方法描述和参考文献，导出 SVG / PNG / Newick / 项目文件。</li>
           </ol>
           <div className="form-section-title">树的操作</div>
           <ul className="help-list">
