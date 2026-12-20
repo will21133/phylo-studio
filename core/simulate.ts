@@ -2,11 +2,11 @@ import { makeRng } from './util.ts';
 import { parseNewick, type TNode } from './tree.ts';
 import type { Seq } from './seqio.ts';
 
-/** 示例数据使用的“真实”树（模拟数据，并非真实物种）。 */
+/** 示例数据使用的“真实”树（模拟数据，并非真实物种）。名字含空格，所以加了引号。 */
 export const EXAMPLE_TRUE_TREE =
-  '((((Taxon_A:0.04,Taxon_B:0.05):0.06,(Taxon_C:0.05,Taxon_D:0.04):0.07):0.05,' +
-  '((Taxon_E:0.06,Taxon_F:0.05):0.06,Taxon_G:0.09):0.05):0.08,' +
-  '((Taxon_H:0.05,Taxon_I:0.06):0.08,Taxon_J:0.12):0.08);';
+  "(((('Taxon A':0.04,'Taxon B':0.05):0.06,('Taxon C':0.05,'Taxon D':0.04):0.07):0.05," +
+  "(('Taxon E':0.06,'Taxon F':0.05):0.06,'Taxon G':0.09):0.05):0.08," +
+  "(('Taxon H':0.05,'Taxon I':0.06):0.08,'Taxon J':0.12):0.08);";
 
 /**
  * 沿着一棵树按 JC69 模型模拟 DNA 序列，可选加入小的缺失（让比对有事可做）。

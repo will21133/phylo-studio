@@ -5,28 +5,94 @@ export interface TNode {
   name?: string;
   length?: number;
   label?: string;
+  /** 注释里的属性，如 FigTree / BEAST / MrBayes 的 [&label=95,posterior=0.99]、NHX 的 [&&NHX:B=95]（键为小写） */
+  attrs?: Record<string, string>;
   children: TNode[];
 }
 
 // ---------------- Newick ----------------
 
+/** 解析 [&...] 注释的内容（不含方括号）。支持 key=value 逗号分隔（值可带引号或花括号），以及 &&NHX:key=value:key=value。 */
+export function parseAnnotation(body: string, into: Record<string, string> = {}): Record<string, string> {
+  let s = body.trim();
+  if (!s.startsWith('&')) return into;
+  let sep = ',';
+  if (/^&&NHX:/i.test(s)) {
+    s = s.slice(6);
+    sep = ':';
+  } else s = s.replace(/^&+/, '');
+  const parts: string[] = [];
+  let cur = '';
+  let depth = 0;
+  let q: string | null = null;
+  for (const ch of s) {
+    if (q) {
+      if (ch === q) q = null;
+      cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      q = ch;
+      cur += ch;
+    } else if (ch === '{') {
+      depth++;
+      cur += ch;
+    } else if (ch === '}') {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+    } else if (ch === sep && depth === 0) {
+      parts.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  parts.push(cur);
+  for (const p of parts) {
+    const eq = p.indexOf('=');
+    if (eq <= 0) continue;
+    const key = p.slice(0, eq).trim().toLowerCase();
+    let val = p.slice(eq + 1).trim();
+    if (/^(["']).*\1$/s.test(val)) val = val.slice(1, -1);
+    if (key) into[key] = val;
+  }
+  return into;
+}
+
+/**
+ * 读取 Newick。注意：
+ * - 不带引号的下划线保持原样（不转换为空格），这样 IQ-TREE 等软件输出的名字能与序列名对上；
+ * - 方括号注释在引号外才算注释，引号内的方括号是名字的一部分；
+ * - [&...] 注释里的属性保存在节点的 attrs 上（用于读取 FigTree / MrBayes / BEAST 的支持度）。
+ */
 export function parseNewick(input: string): TNode {
-  const s = input.replace(/\[[^\]]*\]/g, '').trim();
+  const s = input.trim();
   if (!s) throw new UserError('树文件是空的。');
   let i = 0;
+  // 当前节点收集到的注释（由 node() 切换）
+  let bucket: string[] = [];
   const peek = () => s[i];
   const skipWs = () => {
-    while (i < s.length && /\s/.test(s[i])) i++;
+    for (;;) {
+      while (i < s.length && /\s/.test(s[i])) i++;
+      if (s[i] !== '[') return;
+      const start = i;
+      let depth = 0;
+      for (; i < s.length; i++) {
+        if (s[i] === '[') depth++;
+        else if (s[i] === ']' && --depth === 0) break;
+      }
+      if (i >= s.length) throw new UserError(`树文件格式错误：第 ${start + 1} 个字符处的方括号注释没有闭合。`);
+      bucket.push(s.slice(start + 1, i));
+      i++;
+    }
   };
   const readName = (): string => {
     skipWs();
-    if (s[i] === "'") {
+    if (s[i] === "'" || s[i] === '"') {
+      const qc = s[i];
       i++;
       let out = '';
       while (i < s.length) {
-        if (s[i] === "'") {
-          if (s[i + 1] === "'") {
-            out += "'";
+        if (s[i] === qc) {
+          if (s[i + 1] === qc) {
+            out += qc;
             i += 2;
             continue;
           }
@@ -37,24 +103,29 @@ export function parseNewick(input: string): TNode {
       }
       throw new UserError('树文件格式错误：引号没有闭合。');
     }
-    let out = '';
-    while (i < s.length && !/[(),:;\s]/.test(s[i])) out += s[i++];
-    return out.replace(/_/g, ' ');
+    const st = i;
+    while (i < s.length && !/[(),:;\s\[]/.test(s[i])) i++;
+    return s.slice(st, i);
   };
+  const numRe = /[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?/y;
   const readLength = (): number | undefined => {
     skipWs();
     if (s[i] !== ':') return undefined;
     i++;
     skipWs();
-    const m = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?/.exec(s.slice(i));
+    numRe.lastIndex = i;
+    const m = numRe.exec(s);
     if (!m) throw new UserError(`树文件格式错误：第 ${i + 1} 个字符附近的分支长度不是数字。`);
     i += m[0].length;
     return parseFloat(m[0]);
   };
   const node = (depth: number): TNode => {
     if (depth > 10000) throw new UserError('树的层级太深，无法读取。');
-    skipWs();
     const n: TNode = { children: [] };
+    const saved = bucket;
+    const mine: string[] = [];
+    bucket = mine;
+    skipWs();
     if (peek() === '(') {
       i++;
       for (;;) {
@@ -79,6 +150,13 @@ export function parseNewick(input: string): TNode {
     }
     const len = readLength();
     if (len !== undefined) n.length = len;
+    skipWs();
+    bucket = saved;
+    if (mine.length) {
+      const attrs: Record<string, string> = {};
+      for (const c of mine) parseAnnotation(c, attrs);
+      if (Object.keys(attrs).length) n.attrs = attrs;
+    }
     return n;
   };
   const root = node(0);
@@ -276,11 +354,17 @@ export function rootWithOutgroup(root: TNode, outgroup: string[]): TNode | null 
   return null;
 }
 
-/** 中点定根：在两个最远叶子之间路径的中点处定根。 */
+/**
+ * 中点定根：在两个最远叶子之间路径的中点处定根。
+ * 没有分支长度（全为 0）的树按“经过的分支数”计算中点；
+ * 中点恰好落在内部节点上时，直接以该节点为根（不会把某个叶子单独放到根的一侧）。
+ */
 export function rootAtMidpoint(root: TNode): TNode {
   const g = toGraph(root);
   const leaves = g.filter((x) => x.adj.length === 1 || (x.name !== undefined && x.adj.length <= 1));
   if (leaves.length < 2) return cloneTree(root);
+  const hasLengths = g.some((x) => x.adj.some((e) => e.len > 0));
+  const w = (len: number) => (hasLengths ? len : 1);
   const farthest = (start: number) => {
     const dist = new Map<number, number>([[start, 0]]);
     const prev = new Map<number, number>();
@@ -289,7 +373,7 @@ export function rootAtMidpoint(root: TNode): TNode {
       const x = stack.pop()!;
       for (const e of g[x].adj) {
         if (dist.has(e.to)) continue;
-        dist.set(e.to, dist.get(x)! + e.len);
+        dist.set(e.to, dist.get(x)! + w(e.len));
         prev.set(e.to, x);
         stack.push(e.to);
       }
@@ -307,22 +391,23 @@ export function rootAtMidpoint(root: TNode): TNode {
   };
   const a = farthest(leaves[0].id).best;
   const { best: b, bd: total, prev, dist } = farthest(a);
-  if (total <= 0) {
-    // 所有分支长度都是 0：随便在第一个叶子的边上定根
-    const l = leaves[0];
-    return rootOnEdge(g, l.id, l.adj[0].to, 0, 0.5);
-  }
+  if (total <= 0) return cloneTree(root);
   const half = total / 2;
+  const eps = total * 1e-9;
   // 从 b 沿着 prev 往回走到 a
   let x = b;
   while (prev.has(x)) {
     const p = prev.get(x)!;
     const dx = dist.get(x)!;
     const dp = dist.get(p)!;
-    if (dp <= half && dx >= half) {
-      const len = dx - dp;
-      const frac = len > 0 ? (half - dp) / len : 0.5;
-      return rootOnEdge(g, p, x, len, frac);
+    if (dp <= half + eps && dx >= half - eps) {
+      // 中点在节点上：以该节点为根（多分叉根）
+      const at = Math.abs(dp - half) <= eps ? p : Math.abs(dx - half) <= eps ? x : -1;
+      if (at >= 0 && g[at].adj.length > 1) return buildRooted(g, at, -1, undefined);
+      const e = g[p].adj.find((y) => y.to === x)!;
+      const span = dx - dp;
+      const frac = span > 0 ? (half - dp) / span : 0.5;
+      return rootOnEdge(g, p, x, e.len, frac);
     }
     x = p;
   }

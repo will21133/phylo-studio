@@ -79,6 +79,9 @@ export interface TreeInfo {
   warnings: string[];
   stale: boolean;
   hasSupport: boolean;
+  /** 有多组支持度（如 SH-aLRT/UFBoot）时可选的组 */
+  supportSets: { id: string; name: string }[];
+  supportChoice: string | null;
 }
 
 export interface Summary {
@@ -180,7 +183,8 @@ export const api = {
   restore: (file: string) => req<{ id: string }>('POST', '/api/trash/restore', { file }),
   reveal: (path: string) => req('POST', '/api/reveal', { path }),
   openDataFolder: () => req('POST', '/api/open-data-folder'),
-  importTree: (id: string, text: string, fileName: string) => req('POST', `/api/projects/${id}/import-tree`, { text, fileName }),
+  importTree: (id: string, text: string, fileName: string) => req<{ treeId: string; taxa: number; warnings: string[] }>('POST', `/api/projects/${id}/import-tree`, { text, fileName }),
+  setTreeSupport: (id: string, treeId: string, setId: string) => req('POST', `/api/projects/${id}/trees/${treeId}/support`, { setId }),
   example: (id: string) => req<{ warnings: string[]; aligned: boolean; count: number }>('POST', `/api/projects/${id}/example`),
   removeSeqs: (id: string, names: string[]) => req('POST', `/api/projects/${id}/remove-sequences`, { names }),
   align: (id: string, method: 'mafft' | 'builtin', strategy: 'auto' | 'linsi' | 'fftns2' = 'auto') => req<Job>('POST', `/api/projects/${id}/align`, { method, strategy }),

@@ -202,7 +202,11 @@ export function makeServer(service: Service, port = PORT) {
       const r = service.importSequences(m[1], String(b.text ?? ''), String(b.fileName ?? ''), 'user', b.mode === 'append' ? 'append' : 'replace');
       return { warnings: r.warnings, aligned: r.aligned, type: r.type, count: r.count, added: (r as any).added };
     }],
-    ['POST', /^\/api\/projects\/([^/]+)\/import-tree$/, (m, b) => (service.importTree(m[1], String(b.text ?? ''), String(b.fileName ?? '')), { ok: true })],
+    ['POST', /^\/api\/projects\/([^/]+)\/import-tree$/, (m, b) => {
+      const r = service.importTreeReport(m[1], String(b.text ?? ''), String(b.fileName ?? ''));
+      return { treeId: r.tree.id, taxa: r.tree.nTaxa, warnings: r.warnings };
+    }],
+    ['POST', /^\/api\/projects\/([^/]+)\/trees\/([^/]+)\/support$/, (m, b) => (service.setTreeSupport(m[1], m[2], String(b.setId ?? '')), { ok: true })],
     ['POST', /^\/api\/projects\/([^/]+)\/example$/, (m) => {
       const r = service.loadExample(m[1]);
       return { warnings: r.warnings, aligned: r.aligned, type: r.type, count: r.count };

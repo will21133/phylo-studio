@@ -419,7 +419,7 @@ export function TreeView({ s, version, reload, onCompare }: { s: Summary; versio
                 <SelectionPanel key={keyOf(primary)} r={r} n={primary} style={s.style} run={run} onClose={() => setSel([])} onOutgroup={() => setOutgroup([primary])} />
               ) : null}
               <AnnotationSection s={s} run={run} reload={reload} r={r} />
-              <DisplayPanel style={s.style} run={run} rootNote={r?.rootNote ?? ''} tree={tree} taxa={r?.leafOrder ?? []} />
+              <DisplayPanel style={s.style} run={run} rootNote={r?.rootNote ?? ''} tree={tree} taxa={r?.leafOrder ?? []} onSupportSet={(setId) => tree && api.setTreeSupport(s.id, tree.id, setId).then(reload, toast.error)} />
             </aside>
           </>
         )}
@@ -602,7 +602,7 @@ function Slider({ value, min, max, step, onCommit, unit }: { value: number; min:
   );
 }
 
-function DisplayPanel({ style, run, rootNote, tree, taxa }: { style: TreeStyle; run: (c: StyleCommand[]) => Promise<void>; rootNote: string; tree?: Summary['trees'][number]; taxa: string[] }) {
+function DisplayPanel({ style, run, rootNote, tree, taxa, onSupportSet }: { style: TreeStyle; run: (c: StyleCommand[]) => Promise<void>; rootNote: string; tree?: Summary['trees'][number]; taxa: string[]; onSupportSet: (setId: string) => void }) {
   const set = (key: any, value: unknown) => run([{ op: 'setOption', key, value }]);
   const [pickOut, setPickOut] = useState(false);
   const outVal = style.root.mode === 'outgroup' && style.root.taxa.length === 1 ? style.root.taxa[0] : '';
@@ -683,6 +683,15 @@ function DisplayPanel({ style, run, rootNote, tree, taxa }: { style: TreeStyle; 
         <label className="check">
           <input type="checkbox" checked={style.showSupport} onChange={(e) => set('showSupport', e.target.checked)} /> 支持度
         </label>
+        {style.showSupport && tree && (tree.supportSets?.length ?? 0) > 1 && (
+          <Row label="显示">
+            <select className="input input-small" value={tree.supportChoice ?? ''} onChange={(e) => onSupportSet(e.target.value)}>
+              {tree.supportSets.map((x) => (
+                <option key={x.id} value={x.id}>{x.name}</option>
+              ))}
+            </select>
+          </Row>
+        )}
         {style.showSupport && (
           <Row label="最低显示">
             <Slider value={style.supportThreshold} min={0} max={100} step={5} onCommit={(v) => set('supportThreshold', v)} />

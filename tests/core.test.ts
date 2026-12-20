@@ -105,7 +105,8 @@ test('FASTA 往返', () => {
 
 test('Newick 读写往返（引号、下划线、支持度、科学计数法）', () => {
   const t = parseNewick("(('Homo sapiens':0.1,Pan_troglodytes:2e-3)95:0.05,Gorilla:0.2,'O''Brien':0);");
-  assert.deepEqual(leafNames(t), ['Homo sapiens', 'Pan troglodytes', 'Gorilla', "O'Brien"]);
+  // 不带引号的下划线保持原样（与 IQ-TREE 等软件输出的名字、序列名一致）
+  assert.deepEqual(leafNames(t), ['Homo sapiens', 'Pan_troglodytes', 'Gorilla', "O'Brien"]);
   assert.equal(t.children[0].label, '95');
   const back = parseNewick(toNewick(t));
   assert.deepEqual(leafNames(back), leafNames(t));
