@@ -164,9 +164,15 @@ export function makeServer(service: Service, port = PORT) {
       const n = Math.max(2, t.nTaxa);
       const rh = Math.max(3, Math.min(16, 200 / n));
       const st = { ...p.style, layout: 'rectangular' as const, width: 220, rowHeight: rh, fontSize: Math.max(4, rh * 0.75), showSupport: false, showScale: false, showBranchLengths: false, cladeLabels: {} };
-      return renderTree(t.newick, {}, st).svg;
+      return renderTree(t.newick, {}, { ...st, strips: [], legend: false }, { meta: p.metadata ?? null }).svg;
     }],
     ['GET', /^\/api\/projects\/([^/]+)\/export\/project$/, (m) => service.exportProject(m[1])],
+    ['POST', /^\/api\/projects\/([^/]+)\/metadata$/, (m, b) => {
+      const r = service.importMetadata(m[1], String(b.text ?? ''), String(b.fileName ?? ''));
+      return { columns: r.columns, rows: r.rows, matched: r.matched, total: r.total, unmatchedTaxa: r.unmatchedTaxa, unusedRows: r.unusedRows };
+    }],
+    ['GET', /^\/api\/projects\/([^/]+)\/metadata\/categories$/, (m, _b, url) => service.metadataCategories(m[1], url.searchParams.get('column') ?? '')],
+    ['DELETE', /^\/api\/projects\/([^/]+)\/metadata$/, (m) => (service.removeMetadata(m[1]), { ok: true })],
     ['POST', /^\/api\/projects\/([^/]+)\/trim$/, (m, b) => (service.trimAlignment(m[1], Number(b.maxGap)), { ok: true })],
     ['POST', /^\/api\/projects\/([^/]+)\/untrim$/, (m) => (service.restoreAlignment(m[1]), { ok: true })],
     ['GET', /^\/api\/projects\/([^/]+)\/distances$/, (m, _b, url) => {

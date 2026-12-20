@@ -25,6 +25,13 @@ export interface TreeStyle {
   lineWidth: number;
   width: number;
   rowHeight: number;
+  /** 按注释表的某一列给物种上色；target=both 时同组的分支也一起上色 */
+  colorBy: { column: string; target: 'label' | 'both' } | null;
+  /** 物种名右侧显示的色带（注释表的列名） */
+  strips: string[];
+  legend: boolean;
+  /** 注释列中某个值的自定义颜色：列名 → 值 → 颜色 */
+  valueColors: Record<string, Record<string, string>>;
 }
 
 export function defaultStyle(): TreeStyle {
@@ -47,6 +54,10 @@ export function defaultStyle(): TreeStyle {
     lineWidth: 1.5,
     width: 520,
     rowHeight: 22,
+    colorBy: null,
+    strips: [],
+    legend: true,
+    valueColors: {},
   };
 }
 
@@ -59,6 +70,9 @@ export type StyleCommand =
   | { op: 'flip'; key: string }
   | { op: 'setRoot'; root: RootSpec }
   | { op: 'clearColors' }
+  | { op: 'setColorBy'; column: string | null; target?: 'label' | 'both' }
+  | { op: 'setStrips'; columns: string[] }
+  | { op: 'setValueColor'; column: string; value: string; color: string | null }
   | { op: 'reset' };
 
 export type OptionKey =
@@ -73,7 +87,8 @@ export type OptionKey =
   | 'fontSize'
   | 'lineWidth'
   | 'width'
-  | 'rowHeight';
+  | 'rowHeight'
+  | 'legend';
 
 const OPTION_RULES: Record<OptionKey, (v: unknown) => boolean> = {
   layout: (v) => v === 'rectangular' || v === 'circular',
@@ -88,6 +103,7 @@ const OPTION_RULES: Record<OptionKey, (v: unknown) => boolean> = {
   lineWidth: (v) => typeof v === 'number' && v >= 0.25 && v <= 10,
   width: (v) => typeof v === 'number' && v >= 100 && v <= 4000,
   rowHeight: (v) => typeof v === 'number' && v >= 6 && v <= 80,
+  legend: (v) => typeof v === 'boolean',
 };
 
 export const OPTION_KEYS = Object.keys(OPTION_RULES) as OptionKey[];
@@ -168,6 +184,31 @@ export function applyStyleCommand(style: TreeStyle, cmd: StyleCommand): TreeStyl
     case 'clearColors':
       s.colors = {};
       return s;
+    case 'setColorBy': {
+      if (cmd.column === null) s.colorBy = null;
+      else {
+        if (typeof cmd.column !== 'string' || !cmd.column || cmd.column.length > 200) throw new UserError('请选择表格中的一列。');
+        s.colorBy = { column: cmd.column, target: cmd.target === 'label' ? 'label' : 'both' };
+      }
+      return s;
+    }
+    case 'setStrips': {
+      if (!Array.isArray(cmd.columns) || !cmd.columns.every((c) => typeof c === 'string' && c.length <= 200)) throw new UserError('色带设置不正确。');
+      if (cmd.columns.length > 8) throw new UserError('色带最多 8 列。');
+      s.strips = [...new Set(cmd.columns)];
+      return s;
+    }
+    case 'setValueColor': {
+      if (typeof cmd.column !== 'string' || typeof cmd.value !== 'string') throw new UserError('颜色设置不正确。');
+      const m = { ...(s.valueColors[cmd.column] ?? {}) };
+      if (cmd.color === null) delete m[cmd.value];
+      else {
+        if (typeof cmd.color !== 'string' || !COLOR_RE.test(cmd.color)) throw new UserError('颜色格式应为 #RRGGBB，例如 #E4572E。');
+        m[cmd.value] = cmd.color.toUpperCase();
+      }
+      s.valueColors[cmd.column] = m;
+      return s;
+    }
     case 'reset': {
       const d = defaultStyle();
       d.labels = s.labels; // 改过的名字通常要保留
@@ -208,6 +249,12 @@ export function sanitizeStyle(input: unknown): TreeStyle {
   d.colors = strMap(x.colors, (c) => COLOR_RE.test(c));
   d.labels = strMap(x.labels);
   d.cladeLabels = strMap(x.cladeLabels);
+  const cb = x.colorBy as TreeStyle['colorBy'];
+  if (cb && typeof cb === 'object' && typeof cb.column === 'string') d.colorBy = { column: cb.column, target: cb.target === 'label' ? 'label' : 'both' };
+  d.strips = strArr(x.strips).slice(0, 8);
+  if (x.valueColors && typeof x.valueColors === 'object') {
+    for (const [col, m] of Object.entries(x.valueColors as Record<string, unknown>)) d.valueColors[col] = strMap(m, (c) => COLOR_RE.test(c));
+  }
   return d;
 }
 

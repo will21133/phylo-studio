@@ -396,6 +396,7 @@ export function createMcpServer(service: Service): McpServer {
           lineWidth: z.number().optional(),
           width: z.number().optional(),
           rowHeight: z.number().optional(),
+          legend: z.boolean().optional(),
         })
         .describe('要修改的设置'),
     },
@@ -406,6 +407,61 @@ export function createMcpServer(service: Service): McpServer {
       if (!cmds.length) throw new UserError('没有要修改的设置。');
       return { cmds };
     },
+  );
+
+  server.registerTool(
+    'import_metadata',
+    {
+      title: '导入注释表',
+      description:
+        '导入物种注释表（CSV / TSV）：第一列是物种名（与树上的名字对应，大小写、空格和下划线不敏感，GenBank 登录号也能匹配），其余列是属性，如地区、宿主、年份。导入后可以用 color_by_column 按某列上色，用 set_strips 显示色带。',
+      inputSchema: { project_id: pid, file_path: z.string().optional(), content: z.string().optional(), file_name: z.string().optional() },
+    },
+    wrap(({ project_id, file_path, content, file_name }: { project_id: string; file_path?: string; content?: string; file_name?: string }) => {
+      let text = content;
+      let name = file_name;
+      if (file_path) {
+        const p = resolve(file_path);
+        if (!existsSync(p) || !statSync(p).isFile()) throw new UserError(`找不到文件：${file_path}`);
+        if (statSync(p).size > MAX_IMPORT_BYTES) throw new UserError('文件太大了。');
+        text = readFileSync(p, 'utf8');
+        name = name ?? basename(p);
+      }
+      if (!text) throw new UserError('请提供 file_path 或 content。');
+      const r = service.importMetadata(project_id, text, name ?? '注释表', AI);
+      return { columns: r.columns, rows: r.rows, matched: `${r.matched}/${r.total}`, unmatched_taxa: r.unmatchedTaxa.slice(0, 20), unused_rows: r.unusedRows.slice(0, 20) };
+    }),
+  );
+
+  server.registerTool(
+    'color_by_column',
+    {
+      title: '按注释列上色',
+      description: '按注释表的某一列给物种上色（分类数据用离散配色，数值用渐变色），同一组成员构成的分支也会上色（branches=false 只给物种名上色）。column 为空字符串表示取消。手动设置的颜色优先。',
+      inputSchema: { project_id: pid, column: z.string(), branches: z.boolean().optional() },
+    },
+    wrap(({ project_id, column, branches }: { project_id: string; column: string; branches?: boolean }) => {
+      const p = service.store.read(project_id);
+      if (column && !p.metadata?.columns.includes(column)) throw new UserError(`注释表中没有“${column}”。可用的列：${p.metadata?.columns.join('、') ?? '（未导入注释表）'}`);
+      service.style(project_id, [{ op: 'setColorBy', column: column || null, target: branches === false ? 'label' : 'both' }], AI);
+      return { done: true, warnings: service.render(project_id).result.warnings };
+    }),
+  );
+
+  server.registerTool(
+    'set_strips',
+    {
+      title: '设置色带',
+      description: '在物种名右侧显示注释表中这些列的色带（最多 8 列，空数组表示隐藏），并自动生成图例。',
+      inputSchema: { project_id: pid, columns: z.array(z.string()) },
+    },
+    wrap(({ project_id, columns }: { project_id: string; columns: string[] }) => {
+      const p = service.store.read(project_id);
+      const bad = columns.filter((c) => !p.metadata?.columns.includes(c));
+      if (bad.length) throw new UserError(`注释表中没有：${bad.join('、')}`);
+      service.style(project_id, [{ op: 'setStrips', columns }], AI);
+      return { done: true };
+    }),
   );
 
   server.registerTool(

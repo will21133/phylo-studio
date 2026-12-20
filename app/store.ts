@@ -223,6 +223,7 @@ function normalize(p: Project): Project {
   p.style = sanitizeStyle(p.style);
   p.dataset = p.dataset ?? null;
   p.alignment = p.alignment ?? null;
+  p.metadata = p.metadata ?? null;
   p.rev = typeof p.rev === 'number' ? p.rev : 0;
   if (p.activeTreeId && !p.trees.some((t) => t.id === p.activeTreeId)) p.activeTreeId = p.trees.at(-1)?.id ?? null;
   return p;

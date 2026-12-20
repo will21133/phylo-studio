@@ -100,6 +100,7 @@ export interface Summary {
   };
   trees: TreeInfo[];
   activeTreeId: string | null;
+  metadata: null | { sourceName: string; columns: string[]; rows: number; matched: number; total: number; unmatchedTaxa: string[] };
   style: TreeStyle;
   canUndo: boolean;
   canRedo: boolean;
@@ -144,6 +145,9 @@ export const api = {
     req<{ dataset: { name: string; seq: string }[]; alignment: { name: string; seq: string }[] | null; type: 'dna' | 'protein' | null }>('GET', `/api/projects/${id}/sequences`),
   importSeqs: (id: string, text: string, fileName: string, mode: 'replace' | 'append' = 'replace') =>
     req<{ warnings: string[]; aligned: boolean; type: string; count: number; added?: number }>('POST', `/api/projects/${id}/import`, { text, fileName, mode }),
+  importMetadata: (id: string, text: string, fileName: string) =>
+    req<{ columns: string[]; rows: number; matched: number; total: number; unmatchedTaxa: string[]; unusedRows: string[] }>('POST', `/api/projects/${id}/metadata`, { text, fileName }),
+  removeMetadata: (id: string) => req('DELETE', `/api/projects/${id}/metadata`),
   trim: (id: string, maxGap: number) => req('POST', `/api/projects/${id}/trim`, { maxGap }),
   untrim: (id: string) => req('POST', `/api/projects/${id}/untrim`),
   distances: (id: string, model: string, gaps: string) =>

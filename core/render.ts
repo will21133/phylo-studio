@@ -8,6 +8,7 @@ import {
   type TNode,
 } from './tree.ts';
 import type { TreeStyle } from './style.ts';
+import { matchMeta, columnScale, MISSING_COLOR, type MetaTable, type ColumnScale } from './annotate.ts';
 
 /**
  * 树图渲染器：屏幕显示和导出用同一套代码，保证“所见即所得”。
@@ -44,6 +45,8 @@ export interface RenderOptions {
   interactive?: boolean;
   selectedId?: number | null;
   title?: string;
+  /** 物种注释表（用于按列上色、色带、图例） */
+  meta?: MetaTable | null;
 }
 
 export const FONT_STACK = "Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif";
@@ -342,6 +345,53 @@ export function renderTree(
     }
   }
 
+  // ---- 注释表：按列上色、色带 ----
+  const metaVals = opts.meta ? matchMeta(opts.meta, allNames).values : null;
+  const scales = new Map<string, ColumnScale>();
+  const getScale = (col: string): ColumnScale | null => {
+    if (!metaVals || !opts.meta!.columns.includes(col)) return null;
+    let sc = scales.get(col);
+    if (!sc) {
+      sc = columnScale(col, allNames.map((n) => metaVals.get(n)?.[col] ?? ''), style.valueColors[col] ?? {}, opts.meta!.columns.indexOf(col));
+      scales.set(col, sc);
+    }
+    return sc;
+  };
+  const valOf = (name: string | undefined, col: string) => (name === undefined ? undefined : metaVals?.get(name)?.[col]);
+  const cbScale = style.colorBy ? getScale(style.colorBy.column) : null;
+  if (style.colorBy && !cbScale) warnings.push(opts.meta ? `注释表中没有“${style.colorBy.column}”这一列。` : '还没有导入注释表。');
+  const stripCols = style.strips.filter((c) => getScale(c));
+  if (style.strips.length > stripCols.length && opts.meta) warnings.push('部分色带对应的列在注释表中不存在。');
+  // 每个节点下所有物种是否同属一组（后序；子节点编号总是大于父节点）
+  const groupVal: (string | undefined)[] = new Array(W.length);
+  if (cbScale) {
+    const col = style.colorBy!.column;
+    for (let id = W.length - 1; id >= 0; id--) {
+      const w = W[id];
+      if (w.realLeaf) {
+        const v = valOf(w.t.name, col);
+        groupVal[id] = v === '' ? undefined : v;
+      } else {
+        const first = groupVal[w.children[0]];
+        groupVal[id] = first !== undefined && w.children.every((c) => groupVal[c] === first) ? first : undefined;
+      }
+    }
+  }
+  const lc = (w: Work): string | undefined => w.color ?? (cbScale && groupVal[w.id] !== undefined ? cbScale.color(groupVal[w.id]) : undefined);
+  const bc = (w: Work): string | undefined => w.color ?? (cbScale && style.colorBy!.target === 'both' && groupVal[w.id] !== undefined ? cbScale.color(groupVal[w.id]) : undefined);
+  const stripColor = (w: Work, sc: ColumnScale): { color: string; value: string } => {
+    if (w.realLeaf) {
+      const v = valOf(w.t.name, sc.column) ?? '';
+      return { color: sc.color(v), value: v };
+    }
+    const vals = new Set(leafOrder.slice(w.start, w.end + 1).map((n) => valOf(n, sc.column) ?? ''));
+    if (vals.size === 1) {
+      const v = [...vals][0];
+      return { color: sc.color(v), value: v };
+    }
+    return { color: '#BBBBBB', value: '多个值' };
+  };
+
   // ---- 几何 ----
   const fs = style.fontSize;
   const rh = style.rowHeight;
@@ -406,14 +456,14 @@ export function renderTree(
         const px = xOf(p);
         const d = `M${fmt(px)},${fmt(y)}H${fmt(x)}`;
         if (selected) under.push(`<path d="${d}" stroke="#3B82F6" stroke-opacity="0.35" stroke-width="${lw + 6}" fill="none" stroke-linecap="round"/>`);
-        parts.push(`<path d="${d}" stroke="${stroke(w.color)}" stroke-width="${lw}" fill="none" stroke-linecap="square"/>`);
+        parts.push(`<path d="${d}" stroke="${stroke(bc(w))}" stroke-width="${lw}" fill="none" stroke-linecap="square"/>`);
         parts.push(hit(id, d));
         if (style.showBranchLengths && w.t.length !== undefined && x - px > 20) {
           parts.push(`<text x="${fmt((px + x) / 2)}" y="${fmt(y - 3)}" ${ff} font-size="${fmt(fs * 0.7)}" fill="#666" text-anchor="middle">${fmtLen(w.t.length)}</text>`);
         }
       } else {
         const d = `M${fmt(-8)},${fmt(y)}H0`;
-        parts.push(`<path d="${d}" stroke="${stroke(w.color)}" stroke-width="${lw}" fill="none"/>`);
+        parts.push(`<path d="${d}" stroke="${stroke(bc(w))}" stroke-width="${lw}" fill="none"/>`);
         grow(-8, y);
       }
       if (!w.isLeaf) {
@@ -421,7 +471,7 @@ export function renderTree(
         const last = W[w.children[w.children.length - 1]];
         const d = `M${fmt(x)},${fmt(yOf(first))}V${fmt(yOf(last))}`;
         if (selected) under.push(`<path d="${d}" stroke="#3B82F6" stroke-opacity="0.35" stroke-width="${lw + 6}" fill="none" stroke-linecap="round"/>`);
-        parts.push(`<path d="${d}" stroke="${stroke(w.color)}" stroke-width="${lw}" fill="none" stroke-linecap="square"/>`);
+        parts.push(`<path d="${d}" stroke="${stroke(bc(w))}" stroke-width="${lw}" fill="none" stroke-linecap="square"/>`);
         if (w.support !== undefined && style.showSupport && w.support >= style.supportThreshold) {
           parts.push(`<text x="${fmt(x - 3)}" y="${fmt(y - 4)}" ${ff} font-size="${fmt(fs * 0.75)}" fill="#555" text-anchor="end">${w.support}</text>`);
         }
@@ -434,7 +484,7 @@ export function renderTree(
           const tip = scaled ? ((w.depth + w.maxInner) / maxDepth) * width : width;
           const tipX = Math.max(tip, x + 18);
           const h = rh * 0.42;
-          parts.push(`<path d="M${fmt(x)},${fmt(y)}L${fmt(tipX)},${fmt(y - h)}V${fmt(y + h)}Z" fill="${w.color ?? '#999999'}" fill-opacity="0.35" stroke="${stroke(w.color)}" stroke-width="${lw}"/>`);
+          parts.push(`<path d="M${fmt(x)},${fmt(y)}L${fmt(tipX)},${fmt(y - h)}V${fmt(y + h)}Z" fill="${bc(w) ?? '#999999'}" fill-opacity="0.35" stroke="${stroke(bc(w))}" stroke-width="${lw}"/>`);
           if (opts.interactive) parts.push(`<path d="M${fmt(x)},${fmt(y)}L${fmt(tipX)},${fmt(y - h)}V${fmt(y + h)}Z" class="ps-hit" data-id="${id}" fill="transparent"/>`);
           tx = tipX + 5;
         }
@@ -444,10 +494,33 @@ export function renderTree(
         if (selected && opts.interactive) {
           under.push(`<rect x="${fmt(tx - 2)}" y="${fmt(y - fs * 0.7)}" width="${fmt(textWidth(label, fs) + 4)}" height="${fmt(fs * 1.4)}" rx="3" fill="#3B82F6" fill-opacity="0.15"/>`);
         }
-        parts.push(`<text x="${fmt(tx)}" y="${fmt(y)}" dy="0.35em" ${textStyle}${italic} fill="${w.color ?? '#111111'}"${cls}>${xmlEscape(label)}</text>`);
+        parts.push(`<text x="${fmt(tx)}" y="${fmt(y)}" dy="0.35em" ${textStyle}${italic} fill="${lc(w) ?? '#111111'}"${cls}>${xmlEscape(label)}</text>`);
         grow(tx + textWidth(label, fs), y + fs);
       }
       grow(x, y);
+    }
+    // 色带
+    if (stripCols.length) {
+      const sw = Math.max(8, Math.min(18, rh * 0.9));
+      const sh = Math.max(3, rh * 0.86);
+      let sx = maxX + 10;
+      for (const col of stripCols) {
+        const sc = getScale(col)!;
+        for (const id of visible) {
+          const w = W[id];
+          if (!w.isLeaf) continue;
+          const y = yOf(w);
+          const { color, value } = stripColor(w, sc);
+          parts.push(`<rect x="${fmt(sx)}" y="${fmt(y - sh / 2)}" width="${fmt(sw)}" height="${fmt(sh)}" fill="${color}">${opts.interactive ? `<title>${xmlEscape(col + '：' + (value || '缺失'))}</title>` : ''}</rect>`);
+        }
+        const hx = sx + sw / 2;
+        const hy = -rh * 0.7;
+        parts.push(`<text x="${fmt(hx)}" y="${fmt(hy)}" ${ff} font-size="${fmt(fs * 0.75)}" fill="#444" transform="rotate(-60 ${fmt(hx)} ${fmt(hy)})">${xmlEscape(col)}</text>`);
+        const tw = textWidth(col, fs * 0.75);
+        grow(hx + tw * 0.5 + 4, hy - tw * 0.87 - 4);
+        sx += sw + 3;
+      }
+      grow(sx, 0);
     }
     // 分组标签（括号）
     const cl = Object.entries(style.cladeLabels);
@@ -467,7 +540,7 @@ export function renderTree(
             bottom = Math.max(bottom, yOf(vw));
           }
         }
-        const c = w.color ?? '#333333';
+        const c = w.color ?? bc(w) ?? '#333333';
         parts.push(`<path d="M${fmt(bx)},${fmt(top - rh * 0.35)}H${fmt(bx + 4)}V${fmt(bottom + rh * 0.35)}H${fmt(bx)}" stroke="${c}" stroke-width="${Math.max(1.5, lw)}" fill="none"/>`);
         parts.push(`<text x="${fmt(bx + 10)}" y="${fmt((top + bottom) / 2)}" dy="0.35em" ${textStyle} font-weight="600" fill="${c}">${xmlEscape(text)}</text>`);
         extra = Math.max(extra, 10 + textWidth(text, fs) * 1.05);
@@ -500,7 +573,7 @@ export function renderTree(
         const [x1, y1] = pt(r, a);
         const d = `M${fmt(x0)},${fmt(y0)}L${fmt(x1)},${fmt(y1)}`;
         if (selected) under.push(`<path d="${d}" stroke="#3B82F6" stroke-opacity="0.35" stroke-width="${lw + 6}" fill="none" stroke-linecap="round"/>`);
-        parts.push(`<path d="${d}" stroke="${stroke(w.color)}" stroke-width="${lw}" fill="none"/>`);
+        parts.push(`<path d="${d}" stroke="${stroke(bc(w))}" stroke-width="${lw}" fill="none"/>`);
         parts.push(hit(id, d));
         grow(x1, y1);
       }
@@ -513,7 +586,7 @@ export function renderTree(
           const large = a1 - a0 > Math.PI ? 1 : 0;
           const d = `M${fmt(x0)},${fmt(y0)}A${fmt(r)},${fmt(r)} 0 ${large} 1 ${fmt(x1)},${fmt(y1)}`;
           if (selected) under.push(`<path d="${d}" stroke="#3B82F6" stroke-opacity="0.35" stroke-width="${lw + 6}" fill="none"/>`);
-          parts.push(`<path d="${d}" stroke="${stroke(w.color)}" stroke-width="${lw}" fill="none"/>`);
+          parts.push(`<path d="${d}" stroke="${stroke(bc(w))}" stroke-width="${lw}" fill="none"/>`);
         }
         const [nx, ny] = pt(r, a);
         if (w.support !== undefined && style.showSupport && w.support >= style.supportThreshold) {
@@ -529,7 +602,7 @@ export function renderTree(
           const [x1, y1] = pt(tip, a - da);
           const [x2, y2] = pt(tip, a + da);
           const d = `M${fmt(x0)},${fmt(y0)}L${fmt(x1)},${fmt(y1)}L${fmt(x2)},${fmt(y2)}Z`;
-          parts.push(`<path d="${d}" fill="${w.color ?? '#999999'}" fill-opacity="0.35" stroke="${stroke(w.color)}" stroke-width="${lw}"/>`);
+          parts.push(`<path d="${d}" fill="${bc(w) ?? '#999999'}" fill-opacity="0.35" stroke="${stroke(bc(w))}" stroke-width="${lw}"/>`);
           if (opts.interactive) parts.push(`<path d="${d}" class="ps-hit" data-id="${id}" fill="transparent"/>`);
           lr = tip + 5;
         }
@@ -540,12 +613,40 @@ export function renderTree(
         if (left) deg += 180;
         const italic = style.italic && !w.collapsed ? ' font-style="italic"' : '';
         const cls = opts.interactive ? ` class="ps-label${sel === id || selected ? ' ps-selected' : ''}" data-id="${id}"` : '';
-        parts.push(`<text x="${fmt(lx)}" y="${fmt(ly)}" dy="0.35em" ${textStyle}${italic} fill="${w.color ?? '#111111'}" text-anchor="${left ? 'end' : 'start'}" transform="rotate(${fmt(deg)} ${fmt(lx)} ${fmt(ly)})"${cls}>${xmlEscape(label)}</text>`);
+        parts.push(`<text x="${fmt(lx)}" y="${fmt(ly)}" dy="0.35em" ${textStyle}${italic} fill="${lc(w) ?? '#111111'}" text-anchor="${left ? 'end' : 'start'}" transform="rotate(${fmt(deg)} ${fmt(lx)} ${fmt(ly)})"${cls}>${xmlEscape(label)}</text>`);
         const [ex, ey] = pt(lr + textWidth(label, fs), a);
         maxLabelR = Math.max(maxLabelR, lr + textWidth(label, fs));
         grow(ex, ey);
         grow(lx, ly);
       }
+    }
+    // 色带：物种名外侧的环
+    if (stripCols.length) {
+      const step = (2 * Math.PI) / nRows;
+      const sw = Math.max(8, Math.min(18, rh * 0.9));
+      let r0 = maxLabelR + 8;
+      for (const col of stripCols) {
+        const sc = getScale(col)!;
+        const r1 = r0 + sw;
+        for (const id of visible) {
+          const w = W[id];
+          if (!w.isLeaf) continue;
+          const a = ang(w);
+          const a0 = a - step * 0.47;
+          const a1 = a + step * 0.47;
+          const { color, value } = stripColor(w, sc);
+          const [x0, y0] = pt(r0, a0);
+          const [x1, y1] = pt(r0, a1);
+          const [x2, y2] = pt(r1, a1);
+          const [x3, y3] = pt(r1, a0);
+          const large = a1 - a0 > Math.PI ? 1 : 0;
+          parts.push(`<path d="M${fmt(x0)},${fmt(y0)}A${fmt(r0)},${fmt(r0)} 0 ${large} 1 ${fmt(x1)},${fmt(y1)}L${fmt(x2)},${fmt(y2)}A${fmt(r1)},${fmt(r1)} 0 ${large} 0 ${fmt(x3)},${fmt(y3)}Z" fill="${color}">${opts.interactive ? `<title>${xmlEscape(col + '：' + (value || '缺失'))}</title>` : ''}</path>`);
+          grow(x2, y2);
+          grow(x3, y3);
+        }
+        r0 = r1 + 3;
+      }
+      maxLabelR = r0;
     }
     // 分组标签：画在所有物种名外侧的一段圆弧 + 文字
     if (Object.keys(style.cladeLabels).length) {
@@ -567,7 +668,7 @@ export function renderTree(
         }
         a0 -= step * 0.35;
         a1 += step * 0.35;
-        const c = w.color ?? '#333333';
+        const c = w.color ?? bc(w) ?? '#333333';
         const [x0, y0] = pt(br, a0);
         const [x1, y1] = pt(br, a1);
         const large = a1 - a0 > Math.PI ? 1 : 0;
@@ -612,6 +713,51 @@ export function renderTree(
     });
   }
 
+  // ---- 图例 ----
+  const legendScales: ColumnScale[] = [];
+  if (style.legend) {
+    if (cbScale) legendScales.push(cbScale);
+    for (const c of stripCols) if (!legendScales.some((x) => x.column === c)) legendScales.push(getScale(c)!);
+  }
+  const defs: string[] = [];
+  if (legendScales.length) {
+    const lx0 = minX;
+    let ly = maxY + fs * 1.6;
+    const maxW = Math.max(320, maxX - minX);
+    const lf = Math.max(9, fs * 0.85);
+    legendScales.forEach((sc, si) => {
+      parts.push(`<text x="${fmt(lx0)}" y="${fmt(ly)}" ${ff} font-size="${fmt(lf)}" font-weight="600" fill="#222">${xmlEscape(sc.column)}</text>`);
+      grow(lx0 + textWidth(sc.column, lf), ly);
+      ly += lf * 0.9;
+      if (sc.kind === 'numeric') {
+        const gid = `lg${si}_${Math.abs(sc.column.split('').reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) | 0, 7))}`;
+        defs.push(`<linearGradient id="${gid}" x1="0" x2="1" y1="0" y2="0">${['#440154', '#3B528B', '#21918C', '#5EC962', '#FDE725'].map((c, i) => `<stop offset="${i * 25}%" stop-color="${c}"/>`).join('')}</linearGradient>`);
+        parts.push(`<rect x="${fmt(lx0)}" y="${fmt(ly)}" width="140" height="${fmt(lf * 0.9)}" fill="url(#${gid})"/>`);
+        const fmtN = (v: number) => (Math.abs(v) >= 1000 || Number.isInteger(v) ? String(Math.round(v)) : v.toPrecision(3));
+        parts.push(`<text x="${fmt(lx0)}" y="${fmt(ly + lf * 2.1)}" ${ff} font-size="${fmt(lf * 0.9)}" fill="#444">${fmtN(sc.min)}</text>`);
+        parts.push(`<text x="${fmt(lx0 + 140)}" y="${fmt(ly + lf * 2.1)}" ${ff} font-size="${fmt(lf * 0.9)}" fill="#444" text-anchor="end">${fmtN(sc.max)}</text>`);
+        grow(lx0 + 140, ly + lf * 2.4);
+        ly += lf * 3.4;
+      } else {
+        const items = [...sc.categories.map((c) => ({ label: c.value, color: c.color }))];
+        if (allNames.some((n) => !(valOf(n, sc.column) ?? ''))) items.push({ label: '缺失', color: MISSING_COLOR });
+        let x = lx0;
+        for (const it of items) {
+          const w = lf * 1.3 + textWidth(it.label, lf) + lf * 1.2;
+          if (x > lx0 && x + w - lx0 > maxW) {
+            x = lx0;
+            ly += lf * 1.6;
+          }
+          parts.push(`<rect x="${fmt(x)}" y="${fmt(ly - lf * 0.05)}" width="${fmt(lf)}" height="${fmt(lf)}" rx="2" fill="${it.color}"/>`);
+          parts.push(`<text x="${fmt(x + lf * 1.3)}" y="${fmt(ly + lf * 0.45)}" dy="0.35em" ${ff} font-size="${fmt(lf)}" fill="#333">${xmlEscape(it.label)}</text>`);
+          grow(x + w, ly + lf * 1.2);
+          x += w;
+        }
+        ly += lf * 2.6;
+      }
+    });
+  }
+
   const pad = 16;
   const vbX = minX - pad;
   const vbY = minY - pad - fs;
@@ -620,6 +766,7 @@ export function renderTree(
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${fmt(vbX)} ${fmt(vbY)} ${width} ${height}">` +
     (opts.title ? `<title>${xmlEscape(opts.title)}</title>` : '') +
+    (defs.length ? `<defs>${defs.join('')}</defs>` : '') +
     `<rect x="${fmt(vbX)}" y="${fmt(vbY)}" width="${width}" height="${height}" fill="#ffffff"/>` +
     under.join('') +
     parts.join('') +

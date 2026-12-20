@@ -1,6 +1,7 @@
 import type { Seq, SeqType } from './seqio.ts';
 import type { TreeStyle } from './style.ts';
 import type { DistModel, GapMode } from './distance.ts';
+import type { MetaTable } from './annotate.ts';
 
 export const APP_NAME = 'Phylo Studio';
 export const APP_VERSION = '0.1.0';
@@ -83,6 +84,8 @@ export interface Project {
   trees: TreeRecord[];
   activeTreeId: string | null;
   style: TreeStyle;
+  /** 物种注释表（地区、宿主、年份等），用于按列上色、色带和图例 */
+  metadata?: MetaTable | null;
   undo: TreeStyle[];
   redo: TreeStyle[];
   history: HistoryEntry[];

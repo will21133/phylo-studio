@@ -137,3 +137,19 @@ test('MCP：追加、修剪、距离矩阵、比较两棵树', async () => {
   assert.equal(typeof cmp.data.same, 'boolean');
   assert.ok((await call('get_distance_matrix', { project_id: id, output_path: '/tmp/x.txt' })).isError);
 });
+
+test('MCP：导入注释表、按列上色、色带', async () => {
+  const id = (await call('create_project', { name: '注释' })).data.id;
+  await call('load_example', { project_id: id });
+  await call('align', { project_id: id, method: 'builtin' });
+  await call('build_tree', { project_id: id, method: 'nj', replicates: 0 });
+  const im = await call('import_metadata', { project_id: id, content: 'name,region,host\nTaxon_A,Asia,bat\nTaxon B,Asia,bat\nTaxon C,Europe,pangolin\n' });
+  assert.ok(!im.isError, im.text);
+  assert.equal(im.data.matched, '3/10');
+  assert.ok((await call('color_by_column', { project_id: id, column: 'nope' })).isError);
+  assert.ok(!(await call('color_by_column', { project_id: id, column: 'region' })).isError);
+  assert.ok(!(await call('set_strips', { project_id: id, columns: ['host'] })).isError);
+  assert.ok((await call('set_strips', { project_id: id, columns: ['zzz'] })).isError);
+  const svg = (await call('export_figure', { project_id: id })).text;
+  assert.ok(svg.includes('region') && svg.includes('host'));
+});

@@ -2,6 +2,7 @@ import { UserError, hashString, newId } from '../core/util.ts';
 import { parseSequenceFile, toFasta, alignmentStats, type Seq } from '../core/seqio.ts';
 import { parseNewick, toNewick, leafNames, collectSplits, compareTrees } from '../core/tree.ts';
 import { trimGappyColumns } from '../core/trim.ts';
+import { buildMetaTable, matchMeta, columnScale } from '../core/annotate.ts';
 import { encode, baseWeights, distanceMatrix, type DistModel, type GapMode } from '../core/distance.ts';
 import { defaultStyle, applyStyleCommand, sanitizeStyle, type StyleCommand } from '../core/style.ts';
 import { renderTree, type RenderOptions, type RenderResult } from '../core/render.ts';
@@ -310,6 +311,16 @@ export class Service {
       }
       t.activeTreeId = t.trees.at(-1)?.id ?? null;
       t.style = sanitizeStyle(q.style);
+      const md = q.metadata;
+      if (md && Array.isArray(md.columns) && Array.isArray(md.rows) && md.columns.every((c: unknown) => typeof c === 'string') && md.rows.every((r: unknown) => Array.isArray(r) && r.every((x) => typeof x === 'string'))) {
+        t.metadata = {
+          sourceName: String(md.sourceName ?? '注释表').slice(0, 200),
+          keyColumn: String(md.keyColumn ?? '物种').slice(0, 200),
+          columns: md.columns.slice(0, 60).map((c: string) => c.slice(0, 200)),
+          rows: md.rows.slice(0, 100_000).map((r: string[]) => r.slice(0, 61).map((x) => x.slice(0, 1000))),
+          importedAt: String(md.importedAt ?? new Date().toISOString()).slice(0, 40),
+        };
+      }
       log(t, source, `从项目文件导入${warnings.length ? `（${warnings.join('；')}）` : ''}`);
     }).project;
   }
@@ -318,6 +329,54 @@ export class Service {
     const p = this.importProject(this.exportProject(id), source);
     const name = this.store.read(id).name;
     return this.renameProject(p.id, `${name}（副本）`.slice(0, 120), source);
+  }
+
+  /** 所有出现过的物种名（序列 + 各棵树） */
+  private allTaxa(p: Project): string[] {
+    const set = new Set<string>(p.dataset?.sequences.map((x) => x.name) ?? []);
+    for (const t of p.trees) for (const n of leafNames(parseNewick(t.newick))) set.add(n);
+    return [...set];
+  }
+
+  importMetadata(id: string, text: string, fileName: string, source: Actor = 'user') {
+    if (typeof text !== 'string' || !text.trim()) throw new UserError('表格是空的。');
+    if (text.length > 30_000_000) throw new UserError('表格太大了。');
+    const meta = buildMetaTable(text, checkName(fileName || '注释表', '文件名'));
+    let report = { matched: 0, total: 0, unmatchedTaxa: [] as string[], unusedRows: [] as string[] };
+    const { project } = this.store.update(id, (p) => {
+      const taxa = this.allTaxa(p);
+      const m = matchMeta(meta, taxa);
+      report = { matched: m.values.size, total: taxa.length, unmatchedTaxa: m.unmatchedTaxa.slice(0, 50), unusedRows: m.unusedRows.slice(0, 50) };
+      if (taxa.length && m.values.size === 0) {
+        throw new UserError(`表格第一列的名字和项目里的物种名一个都对不上。表格中的例子：${meta.rows.slice(0, 3).map((r) => r[0]).join('、')}；项目中的例子：${taxa.slice(0, 3).join('、')}。`);
+      }
+      p.metadata = meta;
+      // 列已不存在的设置自动清除
+      if (p.style.colorBy && !meta.columns.includes(p.style.colorBy.column)) p.style.colorBy = null;
+      p.style.strips = p.style.strips.filter((c) => meta.columns.includes(c));
+      log(p, source, `导入注释表“${meta.sourceName}”（${meta.columns.length} 列，匹配 ${report.matched}/${report.total} 个物种）`);
+    });
+    return { columns: meta.columns, rows: meta.rows.length, ...report, project };
+  }
+
+  /** 某一列的分类和当前颜色（用于界面上编辑颜色）；数值列返回空 */
+  metadataCategories(id: string, column: string) {
+    const p = this.store.read(id);
+    if (!p.metadata || !p.metadata.columns.includes(column)) return [];
+    const taxa = this.allTaxa(p);
+    const m = matchMeta(p.metadata, taxa);
+    const sc = columnScale(column, taxa.map((t) => m.values.get(t)?.[column] ?? ''), p.style.valueColors[column] ?? {}, p.metadata.columns.indexOf(column));
+    return sc.kind === 'numeric' ? [] : sc.categories.map((c) => ({ value: c.value, color: c.color }));
+  }
+
+  removeMetadata(id: string, source: Actor = 'user'): Project {
+    return this.store.update(id, (p) => {
+      if (!p.metadata) throw new UserError('没有注释表。');
+      p.metadata = null;
+      p.style.colorBy = null;
+      p.style.strips = [];
+      log(p, source, '移除注释表');
+    }).project;
   }
 
   loadExample(id: string, source: Actor = 'user') {
@@ -591,7 +650,7 @@ export class Service {
   render(id: string, opts: RenderOptions & { treeId?: string } = {}): { result: RenderResult; tree: TreeRecord; project: Project } {
     const p = this.store.read(id);
     const tree = this.activeTree(p, opts.treeId);
-    const result = renderTree(tree.newick, tree.supports, p.style, { ...opts, title: tree.name });
+    const result = renderTree(tree.newick, tree.supports, p.style, { ...opts, title: tree.name, meta: p.metadata ?? null });
     return { result, tree, project: p };
   }
 
@@ -688,6 +747,14 @@ export class Service {
         hasSupport: Object.keys(t.supports).length > 0,
       })),
       activeTreeId: p.activeTreeId,
+      metadata: p.metadata
+        ? (() => {
+            const t = p.trees.find((x) => x.id === p.activeTreeId);
+            const taxa = t ? leafNames(parseNewick(t.newick)) : (p.dataset?.sequences.map((x) => x.name) ?? []);
+            const m = matchMeta(p.metadata!, taxa);
+            return { sourceName: p.metadata!.sourceName, columns: p.metadata!.columns, rows: p.metadata!.rows.length, matched: m.values.size, total: taxa.length, unmatchedTaxa: m.unmatchedTaxa.slice(0, 30) };
+          })()
+        : null,
       style: p.style,
       canUndo: p.undo.length > 0,
       canRedo: p.redo.length > 0,
@@ -735,6 +802,12 @@ function describe(cmds: StyleCommand[]): string {
       return `修改显示设置（${c.key}）`;
     case 'clearColors':
       return '清除所有颜色';
+    case 'setColorBy':
+      return c.column ? `按“${c.column}”上色` : '取消按表格上色';
+    case 'setStrips':
+      return c.columns.length ? `显示色带：${c.columns.join('、')}` : '隐藏色带';
+    case 'setValueColor':
+      return `修改“${c.column}=${c.value}”的颜色`;
     case 'reset':
       return '恢复默认样式';
   }

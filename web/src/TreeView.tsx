@@ -412,6 +412,7 @@ export function TreeView({ s, version, reload, onCompare }: { s: Summary; versio
               ) : primary && r ? (
                 <SelectionPanel key={keyOf(primary)} r={r} n={primary} style={s.style} run={run} onClose={() => setSel([])} onOutgroup={() => setOutgroup([primary])} />
               ) : null}
+              <AnnotationSection s={s} run={run} reload={reload} r={r} />
               <DisplayPanel style={s.style} run={run} rootNote={r?.rootNote ?? ''} tree={tree} />
             </aside>
           </>
@@ -664,6 +665,137 @@ function DisplayPanel({ style, run, rootNote, tree }: { style: TreeStyle; run: (
       </div>
       {dialog.node}
     </>
+  );
+}
+
+// ---------------- 注释表 ----------------
+
+function AnnotationSection({ s, run, reload, r }: { s: Summary; run: (c: StyleCommand[]) => Promise<void>; reload: () => Promise<void>; r: Rendered | null }) {
+  const toast = useToast();
+  const dialog = useDialog();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const md = s.metadata;
+  const st = s.style;
+  const [showMiss, setShowMiss] = useState(false);
+  // 当前上色列的分类和颜色（从渲染后的图例推不出来，这里按同样规则在前端重算一份用于编辑）
+  const [cats, setCats] = useState<{ value: string; color: string }[]>([]);
+  useEffect(() => {
+    if (!md || !st.colorBy) {
+      setCats([]);
+      return;
+    }
+    fetch(`/api/projects/${s.id}/metadata/categories?column=${encodeURIComponent(st.colorBy.column)}`)
+      .then((x) => (x.ok ? x.json() : []))
+      .then(setCats)
+      .catch(() => setCats([]));
+  }, [s.id, s.rev, md?.sourceName, st.colorBy?.column]);
+  void r;
+  return (
+    <Section title="注释">
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".csv,.tsv,.txt"
+        hidden
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (!f) return;
+          try {
+            const res = await api.importMetadata(s.id, await f.text(), f.name);
+            toast.ok(`匹配 ${res.matched} / ${res.total} 个物种`);
+            if (!s.style.colorBy && res.columns.length) await api.style(s.id, [{ op: 'setColorBy', column: res.columns[0], target: 'both' }]);
+            await reload();
+          } catch (err) {
+            toast.error(err);
+          }
+        }}
+      />
+      {!md ? (
+        <Button small icon="import" onClick={() => fileRef.current?.click()} title="CSV / TSV：第一列物种名，其余列为属性">
+          导入表格…
+        </Button>
+      ) : (
+        <>
+          <Row label="表格">
+            <span className="ellipsis" title={md.sourceName}>
+              {md.sourceName}
+            </span>
+          </Row>
+          <Row label="匹配">
+            <span className={md.matched < md.total ? 'warn' : ''}>
+              {md.matched} / {md.total}
+            </span>
+            {md.unmatchedTaxa.length > 0 && (
+              <button className="link small" style={{ marginLeft: 8 }} onClick={() => setShowMiss(!showMiss)}>
+                {showMiss ? '收起' : '未匹配'}
+              </button>
+            )}
+          </Row>
+          {showMiss && <div className="miss-list">{md.unmatchedTaxa.join('\n')}</div>}
+          <Row label="颜色">
+            <select
+              className="input input-small"
+              value={st.colorBy?.column ?? ''}
+              onChange={(e) => run([{ op: 'setColorBy', column: e.target.value || null, target: st.colorBy?.target ?? 'both' }])}
+            >
+              <option value="">无</option>
+              {md.columns.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </Row>
+          {st.colorBy && (
+            <label className="check">
+              <input type="checkbox" checked={st.colorBy.target === 'both'} onChange={(e) => run([{ op: 'setColorBy', column: st.colorBy!.column, target: e.target.checked ? 'both' : 'label' }])} /> 分支同色
+            </label>
+          )}
+          {cats.length > 0 && (
+            <div className="cat-list">
+              {cats.slice(0, 40).map((c) => (
+                <label key={c.value} className="cat-item" title="点击修改颜色">
+                  <span className="cat-swatch" style={{ background: c.color }}>
+                    <input type="color" value={c.color} onChange={(e) => run([{ op: 'setValueColor', column: st.colorBy!.column, value: c.value, color: e.target.value }])} />
+                  </span>
+                  <span className="ellipsis">{c.value}</span>
+                </label>
+              ))}
+            </div>
+          )}
+          <Row label="色带">
+            <div className="strip-list">
+              {md.columns.map((c) => (
+                <label key={c} className="check">
+                  <input type="checkbox" checked={st.strips.includes(c)} onChange={(e) => run([{ op: 'setStrips', columns: e.target.checked ? [...st.strips, c] : st.strips.filter((x) => x !== c) }])} /> {c}
+                </label>
+              ))}
+            </div>
+          </Row>
+          <label className="check">
+            <input type="checkbox" checked={st.legend} onChange={(e) => run([{ op: 'setOption', key: 'legend', value: e.target.checked }])} /> 图例
+          </label>
+          <div className="row gap">
+            <Button small onClick={() => fileRef.current?.click()}>
+              替换…
+            </Button>
+            <Button
+              small
+              kind="ghost"
+              onClick={async () => {
+                if (!(await dialog.ask({ title: '移除注释表？', danger: true, okText: '移除' }))) return;
+                await api.removeMetadata(s.id);
+                await reload();
+              }}
+            >
+              移除
+            </Button>
+          </div>
+        </>
+      )}
+      {dialog.node}
+    </Section>
   );
 }
 
