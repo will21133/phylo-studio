@@ -30,6 +30,11 @@ export class Store {
     this.root = root;
     this.projectsDir = join(root, 'projects');
     this.trashDir = join(root, 'trash');
+    this.ensureDirs();
+  }
+
+  /** 数据文件夹在运行中被删除或移动时自动重建 */
+  private ensureDirs() {
     mkdirSync(this.projectsDir, { recursive: true });
     mkdirSync(this.trashDir, { recursive: true });
   }
@@ -45,6 +50,7 @@ export class Store {
 
   list(): ProjectSummary[] {
     const out: ProjectSummary[] = [];
+    this.ensureDirs();
     for (const f of readdirSync(this.projectsDir)) {
       if (!f.endsWith('.json')) continue;
       const id = f.slice(0, -5);
@@ -127,6 +133,7 @@ export class Store {
 
   listTrash(): { file: string; id: string; name: string; deletedAt: string; nSeq: number; nTrees: number }[] {
     const out = [];
+    this.ensureDirs();
     for (const f of readdirSync(this.trashDir)) {
       const m = /^([a-z0-9]{6,40})__(.+)\.json$/.exec(f);
       if (!m) continue;
@@ -182,6 +189,7 @@ export class Store {
 
   private withLock<T>(id: string, fn: () => T): T {
     const lock = this.file(id) + '.lock';
+    this.ensureDirs();
     const start = Date.now();
     for (;;) {
       try {
