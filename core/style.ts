@@ -34,7 +34,12 @@ export interface TreeStyle {
   valueColors: Record<string, Record<string, string>>;
   /** 注释列的配色方式（未设置时自动判断） */
   columnKinds: Record<string, 'categorical' | 'numeric'>;
+  /** 注释列在色带表头和图例中显示的标题：列名 → 标题（未设置时用原列名） */
+  columnTitles: Record<string, string>;
 }
+
+/** 注释列的显示标题 */
+export const columnTitle = (style: Pick<TreeStyle, 'columnTitles'>, column: string): string => style.columnTitles?.[column] || column;
 
 export function defaultStyle(): TreeStyle {
   return {
@@ -61,6 +66,7 @@ export function defaultStyle(): TreeStyle {
     legend: true,
     valueColors: {},
     columnKinds: {},
+    columnTitles: {},
   };
 }
 
@@ -77,6 +83,7 @@ export type StyleCommand =
   | { op: 'setStrips'; columns: string[] }
   | { op: 'setValueColor'; column: string; value: string; color: string | null }
   | { op: 'setColumnKind'; column: string; kind: 'auto' | 'categorical' | 'numeric' }
+  | { op: 'setColumnTitle'; column: string; title: string | null }
   | { op: 'reset' };
 
 export type OptionKey =
@@ -233,9 +240,19 @@ export function applyStyleCommand(style: TreeStyle, cmd: StyleCommand): TreeStyl
       s.columnKinds = m;
       return s;
     }
+    case 'setColumnTitle': {
+      if (typeof cmd.column !== 'string' || !cmd.column || cmd.column.length > 200) throw new UserError('请选择表格中的一列。');
+      const m = { ...(s.columnTitles ?? {}) };
+      const t = cmd.title === null ? '' : checkText(cmd.title, '列标题');
+      if (!t || t === cmd.column) delete m[cmd.column];
+      else m[cmd.column] = t;
+      s.columnTitles = m;
+      return s;
+    }
     case 'reset': {
       const d = defaultStyle();
       d.labels = s.labels; // 改过的名字通常要保留
+      d.columnTitles = s.columnTitles ?? {};
       return d;
     }
     default:
@@ -280,6 +297,7 @@ export function sanitizeStyle(input: unknown): TreeStyle {
     for (const [col, m] of Object.entries(x.valueColors as Record<string, unknown>)) d.valueColors[col] = strMap(m, (c) => COLOR_RE.test(c));
   }
   d.columnKinds = strMap(x.columnKinds, (v) => v === 'categorical' || v === 'numeric') as TreeStyle['columnKinds'];
+  d.columnTitles = strMap(x.columnTitles, (v) => v.trim() !== '' && v.length <= MAX_TEXT);
   return d;
 }
 

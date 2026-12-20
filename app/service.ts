@@ -475,15 +475,16 @@ export class Service {
     let report = { matched: 0, total: 0, unmatchedTaxa: [] as string[], unusedRows: [] as string[] };
     const { project } = this.store.update(id, (p) => {
       const taxa = this.allTaxa(p);
-      const m = matchMeta(meta, taxa);
+      const m = matchMeta(meta, taxa, p.style.labels);
       report = { matched: m.values.size, total: taxa.length, unmatchedTaxa: m.unmatchedTaxa.slice(0, 50), unusedRows: m.unusedRows.slice(0, 50) };
       if (taxa.length && m.values.size === 0) {
-        throw new UserError(`表格第一列的名字和项目里的物种名一个都对不上。表格中的例子：${meta.rows.slice(0, 3).map((r) => r[0]).join('、')}；项目中的例子：${taxa.slice(0, 3).join('、')}。`);
+        throw new UserError(`表格第一列的名字和项目里的物种名一个都对不上。表格中的例子：${meta.rows.slice(0, 3).map((r) => r[0]).join('、')}；项目中的例子：${taxa.slice(0, 3).map((t) => p.style.labels[t] ?? t).join('、')}。`);
       }
       p.metadata = meta;
       // 列已不存在的设置自动清除
       if (p.style.colorBy && !meta.columns.includes(p.style.colorBy.column)) p.style.colorBy = null;
       p.style.strips = p.style.strips.filter((c) => meta.columns.includes(c));
+      p.style.columnTitles = Object.fromEntries(Object.entries(p.style.columnTitles ?? {}).filter(([c]) => meta.columns.includes(c)));
       log(p, source, `导入注释表“${meta.sourceName}”（${meta.columns.length} 列，匹配 ${report.matched}/${report.total} 个物种）`);
     });
     return { columns: meta.columns, rows: meta.rows.length, ...report, project };
@@ -494,7 +495,7 @@ export class Service {
     const p = this.store.read(id);
     if (!p.metadata || !p.metadata.columns.includes(column)) return [];
     const taxa = this.allTaxa(p);
-    const m = matchMeta(p.metadata, taxa);
+    const m = matchMeta(p.metadata, taxa, p.style.labels);
     const sc = columnScale(column, taxa.map((t) => m.values.get(t)?.[column] ?? ''), p.style.valueColors[column] ?? {}, p.metadata.columns.indexOf(column), p.style.columnKinds?.[column] ?? 'auto');
     return sc.kind === 'numeric' ? [] : sc.categories.map((c) => ({ value: c.value, color: c.color }));
   }
@@ -934,7 +935,7 @@ export class Service {
         ? (() => {
             const t = p.trees.find((x) => x.id === p.activeTreeId);
             const taxa = t ? leafNames(parseNewick(t.newick)) : (p.dataset?.sequences.map((x) => x.name) ?? []);
-            const m = matchMeta(p.metadata!, taxa);
+            const m = matchMeta(p.metadata!, taxa, p.style.labels);
             return { sourceName: p.metadata!.sourceName, columns: p.metadata!.columns, rows: p.metadata!.rows.length, matched: m.values.size, total: taxa.length, unmatchedTaxa: m.unmatchedTaxa.slice(0, 30) };
           })()
         : null,
@@ -1032,6 +1033,8 @@ function describe(cmds: StyleCommand[]): string {
       return `修改“${c.column}=${c.value}”的颜色`;
     case 'setColumnKind':
       return `“${c.column}”改为${c.kind === 'numeric' ? '渐变色' : c.kind === 'categorical' ? '分类配色' : '自动配色'}`;
+    case 'setColumnTitle':
+      return c.title ? `“${c.column}”的显示标题改为“${c.title}”` : `恢复“${c.column}”的原列名`;
     case 'reset':
       return '恢复默认样式';
   }

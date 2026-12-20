@@ -393,6 +393,24 @@ export async function copyText(text: string): Promise<void> {
   }
 }
 
+/** 复制富文本（text/html + text/plain）；不支持时退回纯文本 */
+export async function copyRich(html: string, text: string): Promise<void> {
+  try {
+    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+        }),
+      ]);
+      return;
+    }
+  } catch {
+    /* 退回纯文本 */
+  }
+  await copyText(text);
+}
+
 /** 保存文件并提示结果（桌面版提供“在访达中显示”） */
 export function useSaver() {
   const toast = useToast();

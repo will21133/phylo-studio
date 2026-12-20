@@ -544,7 +544,7 @@ export function createMcpServer(service: Service): McpServer {
     {
       title: '导入注释表',
       description:
-        '导入物种注释表（CSV / TSV）：第一列是物种名（与树上的名字对应，大小写、空格和下划线不敏感，GenBank 登录号也能匹配），其余列是属性，如地区、宿主、年份。导入后可以用 color_by_column 按某列上色，用 set_strips 显示色带。',
+        '导入物种注释表（CSV / TSV）：第一列是物种名（与树上的原名或改过的显示名称对应，大小写、空格和下划线不敏感，GenBank 登录号也能匹配），其余列是属性，如地区、宿主、年份。导入后可以用 color_by_column 按某列上色，用 set_strips 显示色带。',
       inputSchema: { project_id: pid, file_path: z.string().optional(), content: z.string().optional(), file_name: z.string().optional() },
     },
     wrap(({ project_id, file_path, content, file_name }: { project_id: string; file_path?: string; content?: string; file_name?: string }) => {
@@ -590,15 +590,22 @@ export function createMcpServer(service: Service): McpServer {
     'set_strips',
     {
       title: '设置色带',
-      description: '在物种名右侧显示注释表中这些列的色带（最多 8 列，空数组表示隐藏），并自动生成图例。',
-      inputSchema: { project_id: pid, columns: z.array(z.string()) },
+      description:
+        '在物种名右侧显示注释表中这些列的色带（最多 8 列，空数组表示隐藏），并自动生成图例。titles 可把列名改成图上显示的标题（如 {"Elevation_m": "海拔 (m)"}），用于色带表头和图例；标题为空字符串时恢复原列名。',
+      inputSchema: {
+        project_id: pid,
+        columns: z.array(z.string()),
+        titles: z.record(z.string(), z.string()).optional().describe('列名 → 显示标题（色带表头和图例用）'),
+      },
     },
-    wrap(({ project_id, columns }: { project_id: string; columns: string[] }) => {
+    wrap(({ project_id, columns, titles }: { project_id: string; columns: string[]; titles?: Record<string, string> }) => {
       const p = service.store.read(project_id);
-      const bad = columns.filter((c) => !p.metadata?.columns.includes(c));
-      if (bad.length) throw new UserError(`注释表中没有：${bad.join('、')}`);
-      service.style(project_id, [{ op: 'setStrips', columns }], AI);
-      return { done: true };
+      const bad = [...columns, ...Object.keys(titles ?? {})].filter((c) => !p.metadata?.columns.includes(c));
+      if (bad.length) throw new UserError(`注释表中没有：${[...new Set(bad)].join('、')}`);
+      const cmds: StyleCommand[] = [{ op: 'setStrips', columns }];
+      for (const [column, title] of Object.entries(titles ?? {})) cmds.push({ op: 'setColumnTitle', column, title: title || null });
+      service.style(project_id, cmds, AI);
+      return { done: true, titles: service.store.read(project_id).style.columnTitles };
     }),
   );
 
@@ -638,7 +645,7 @@ export function createMcpServer(service: Service): McpServer {
             const mm = a.width_mm ?? 174;
             const dpi = a.dpi ?? 300;
             const px = Math.round((mm / 25.4) * dpi);
-            writeOut(out, svgToPngBuffer(result.svg, px));
+            writeOut(out, svgToPngBuffer(result.svg, px, dpi));
             Object.assign(info, { saved: out, pixels: `${px}×${Math.round((px * result.height) / result.width)}`, width_mm: mm, dpi });
             const pt = (project.style.fontSize * mm) / 25.4 * 72 / result.width;
             if (pt < 6) warnings.push(`按 ${mm} mm 宽度打印时，物种名约 ${pt.toFixed(1)} pt，偏小（期刊一般要求 ≥ 6 pt）。可以加大 fontSize 或减小 width。`);

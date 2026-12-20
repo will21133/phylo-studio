@@ -179,3 +179,50 @@ export async function searchNcbi(
   }
   return { total, hits };
 }
+
+export interface HitFlags {
+  /** 标题含 UNVERIFIED（GenBank 未核实记录） */
+  unverified: boolean;
+  /** 全基因组 / 细胞器全基因组 */
+  genome: boolean;
+  /** 长度明显偏离中位数（> 3 倍或 < 1/3） */
+  outlier: boolean;
+}
+
+const GENOME_RE = /\b(?:complete|whole)\s+(?:[a-z]+\s+)?genome\b|\bplastome\b|\bgenome\s+assembly\b/i;
+
+/** 每条搜索结果的提示标记（界面显示，并用于默认勾选）。 */
+export function hitFlags(hits: NcbiHit[]): Map<string, HitFlags> {
+  const lens = hits.map((h) => h.length).filter((x) => x > 0).sort((a, b) => a - b);
+  const med = lens.length ? lens[Math.floor(lens.length / 2)] : 0;
+  const out = new Map<string, HitFlags>();
+  for (const h of hits) {
+    out.set(h.accession, {
+      unverified: /\bUNVERIFIED\b/i.test(h.title),
+      genome: GENOME_RE.test(h.title),
+      outlier: med > 0 && h.length > 0 && (h.length > med * 3 || h.length < med / 3),
+    });
+  }
+  return out;
+}
+
+/**
+ * 默认勾选：每个物种一条长度最接近中位数的记录；不选 UNVERIFIED、全基因组和长度异常的记录
+ * （某个物种只有这类记录时就不选它，用户可以手动勾上）。
+ */
+export function defaultPicks(hits: NcbiHit[], max = 30): string[] {
+  const flags = hitFlags(hits);
+  const ok = hits.filter((h) => {
+    const f = flags.get(h.accession)!;
+    return !f.unverified && !f.genome && !f.outlier;
+  });
+  const lens = ok.map((h) => h.length).sort((a, b) => a - b);
+  const med = lens[Math.floor(lens.length / 2)] ?? 0;
+  const best = new Map<string, NcbiHit>();
+  for (const h of ok) {
+    const k = h.organism.toLowerCase() || h.accession;
+    const cur = best.get(k);
+    if (!cur || Math.abs(h.length - med) < Math.abs(cur.length - med)) best.set(k, h);
+  }
+  return [...best.values()].slice(0, max).map((h) => h.accession);
+}

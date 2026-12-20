@@ -32,6 +32,7 @@ import {
   Info,
   Maximize2,
   Rows3,
+  Pencil,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -46,6 +47,7 @@ function TreeGlyph({ size = 16, className }: { size?: number; className?: string
 
 const MAP: Record<string, LucideIcon> = {
   import: Upload,
+  edit: Pencil,
   upload: Upload,
   export: Download,
   download: Download,

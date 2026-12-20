@@ -7,8 +7,9 @@ import {
   leafNames,
   type TNode,
 } from './tree.ts';
-import type { TreeStyle } from './style.ts';
-import { matchMeta, columnScale, MISSING_COLOR, type MetaTable, type ColumnScale } from './annotate.ts';
+import { columnTitle, type TreeStyle } from './style.ts';
+import { italicParts } from './italic.ts';
+import { matchMeta, columnScale, legendRange, MISSING_COLOR, type MetaTable, type ColumnScale } from './annotate.ts';
 
 /**
  * 树图渲染器：屏幕显示和导出用同一套代码，保证“所见即所得”。
@@ -119,27 +120,13 @@ interface Work {
   support?: number;
 }
 
-const OPEN_NOMEN = new Set(['sp', 'spp', 'cf', 'aff', 'nr']);
-/** 斜体只用于拉丁学名部分（属名 + 种加词），登录号、中文名等保持正体。 */
-export function italicSpan(label: string): [string, string, string] {
-  const re = /(^|[\s_（(])([A-Z][a-z]+)([ _]+)([a-z][a-z-]+)(?:([ _]+)([a-z][a-z-]{2,}))?/g;
-  const m = re.exec(label);
-  if (m) {
-    const start = m.index + m[1].length;
-    let it: string;
-    if (OPEN_NOMEN.has(m[4])) it = m[2];
-    else if (m[5] && !OPEN_NOMEN.has(m[6]) && !/^(subsp|var|ssp)$/.test(m[6])) it = m[2] + m[3] + m[4] + m[5] + m[6];
-    else it = m[2] + m[3] + m[4];
-    return [label.slice(0, start), it, label.slice(start + it.length)];
-  }
-  if (/[\u3400-\u9fff\d]/.test(label)) return [label, '', ''];
-  return ['', label, ''];
-}
+export { italicSpan } from './italic.ts';
 
 function labelMarkup(label: string, italic: boolean): string {
   if (!italic) return xmlEscape(label);
-  const [a, it, b] = italicSpan(label);
-  return `${xmlEscape(a)}${it ? `<tspan font-style="italic">${xmlEscape(it)}</tspan>` : ''}${xmlEscape(b)}`;
+  return italicParts(label)
+    .map((p) => (p.italic ? `<tspan font-style="italic">${xmlEscape(p.text)}</tspan>` : xmlEscape(p.text)))
+    .join('');
 }
 
 /** 按样式定根并排序（树图和导出的 Newick 共用，保证一致）。 */
@@ -382,7 +369,7 @@ export function renderTree(
   }
 
   // ---- 注释表：按列上色、色带 ----
-  const metaVals = opts.meta ? matchMeta(opts.meta, allNames).values : null;
+  const metaVals = opts.meta ? matchMeta(opts.meta, allNames, style.labels).values : null;
   const scales = new Map<string, ColumnScale>();
   const getScale = (col: string): ColumnScale | null => {
     if (!metaVals || !opts.meta!.columns.includes(col)) return null;
@@ -548,12 +535,13 @@ export function renderTree(
           if (!w.isLeaf) continue;
           const y = yOf(w);
           const { color, value } = stripColor(w, sc);
-          parts.push(`<rect x="${fmt(sx)}" y="${fmt(y - sh / 2)}" width="${fmt(sw)}" height="${fmt(sh)}" fill="${color}">${opts.interactive ? `<title>${xmlEscape(col + '：' + (value || '缺失'))}</title>` : ''}</rect>`);
+          parts.push(`<rect x="${fmt(sx)}" y="${fmt(y - sh / 2)}" width="${fmt(sw)}" height="${fmt(sh)}" fill="${color}">${opts.interactive ? `<title>${xmlEscape(columnTitle(style, col) + '：' + (value || '缺失'))}</title>` : ''}</rect>`);
         }
         const hx = sx + sw / 2;
         const hy = -rh * 0.7;
-        parts.push(`<text x="${fmt(hx)}" y="${fmt(hy)}" ${ff} font-size="${fmt(fs * 0.75)}" fill="#444" transform="rotate(-60 ${fmt(hx)} ${fmt(hy)})">${xmlEscape(col)}</text>`);
-        const tw = textWidth(col, fs * 0.75);
+        const head = columnTitle(style, col);
+        parts.push(`<text x="${fmt(hx)}" y="${fmt(hy)}" ${ff} font-size="${fmt(fs * 0.75)}" fill="#444" transform="rotate(-60 ${fmt(hx)} ${fmt(hy)})">${xmlEscape(head)}</text>`);
+        const tw = textWidth(head, fs * 0.75);
         grow(hx + tw * 0.5 + 4, hy - tw * 0.87 - 4);
         sx += sw + 3;
       }
@@ -676,7 +664,7 @@ export function renderTree(
           const [x2, y2] = pt(r1, a1);
           const [x3, y3] = pt(r1, a0);
           const large = a1 - a0 > Math.PI ? 1 : 0;
-          parts.push(`<path d="M${fmt(x0)},${fmt(y0)}A${fmt(r0)},${fmt(r0)} 0 ${large} 1 ${fmt(x1)},${fmt(y1)}L${fmt(x2)},${fmt(y2)}A${fmt(r1)},${fmt(r1)} 0 ${large} 0 ${fmt(x3)},${fmt(y3)}Z" fill="${color}">${opts.interactive ? `<title>${xmlEscape(col + '：' + (value || '缺失'))}</title>` : ''}</path>`);
+          parts.push(`<path d="M${fmt(x0)},${fmt(y0)}A${fmt(r0)},${fmt(r0)} 0 ${large} 1 ${fmt(x1)},${fmt(y1)}L${fmt(x2)},${fmt(y2)}A${fmt(r1)},${fmt(r1)} 0 ${large} 0 ${fmt(x3)},${fmt(y3)}Z" fill="${color}">${opts.interactive ? `<title>${xmlEscape(columnTitle(style, col) + '：' + (value || '缺失'))}</title>` : ''}</path>`);
           grow(x2, y2);
           grow(x3, y3);
         }
@@ -763,21 +751,22 @@ export function renderTree(
     const maxW = Math.max(320, maxX - minX);
     const lf = Math.max(9, fs * 0.85);
     legendScales.forEach((sc, si) => {
-      parts.push(`<text x="${fmt(lx0)}" y="${fmt(ly)}" ${ff} font-size="${fmt(lf)}" font-weight="600" fill="#222">${xmlEscape(sc.column)}</text>`);
-      grow(lx0 + textWidth(sc.column, lf), ly);
+      const head = columnTitle(style, sc.column);
+      parts.push(`<text x="${fmt(lx0)}" y="${fmt(ly)}" ${ff} font-size="${fmt(lf)}" font-weight="600" fill="#222">${xmlEscape(head)}</text>`);
+      grow(lx0 + textWidth(head, lf), ly);
       ly += lf * 0.9;
       if (sc.kind === 'numeric') {
         const gid = `lg${si}_${Math.abs(sc.column.split('').reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) | 0, 7))}`;
         defs.push(`<linearGradient id="${gid}" x1="0" x2="1" y1="0" y2="0">${['#440154', '#3B528B', '#21918C', '#5EC962', '#FDE725'].map((c, i) => `<stop offset="${i * 25}%" stop-color="${c}"/>`).join('')}</linearGradient>`);
         parts.push(`<rect x="${fmt(lx0)}" y="${fmt(ly)}" width="140" height="${fmt(lf * 0.9)}" fill="url(#${gid})"/>`);
-        const fmtN = (v: number) => (Math.abs(v) >= 1000 || Number.isInteger(v) ? String(Math.round(v)) : v.toPrecision(3));
-        parts.push(`<text x="${fmt(lx0)}" y="${fmt(ly + lf * 2.1)}" ${ff} font-size="${fmt(lf * 0.9)}" fill="#444">${fmtN(sc.min)}</text>`);
-        parts.push(`<text x="${fmt(lx0 + 140)}" y="${fmt(ly + lf * 2.1)}" ${ff} font-size="${fmt(lf * 0.9)}" fill="#444" text-anchor="end">${fmtN(sc.max)}</text>`);
+        const [lo, hi] = legendRange(sc);
+        parts.push(`<text x="${fmt(lx0)}" y="${fmt(ly + lf * 2.1)}" ${ff} font-size="${fmt(lf * 0.9)}" fill="#444">${lo}</text>`);
+        parts.push(`<text x="${fmt(lx0 + 140)}" y="${fmt(ly + lf * 2.1)}" ${ff} font-size="${fmt(lf * 0.9)}" fill="#444" text-anchor="end">${hi}</text>`);
         grow(lx0 + 140, ly + lf * 2.4);
         ly += lf * 3.4;
       } else {
         const items = [...sc.categories.map((c) => ({ label: c.value, color: c.color }))];
-        if (allNames.some((n) => !(valOf(n, sc.column) ?? ''))) items.push({ label: /[\u3400-\u9fff]/.test(sc.column + sc.categories.map((c) => c.value).join('')) ? '缺失' : 'NA', color: MISSING_COLOR });
+        if (allNames.some((n) => !(valOf(n, sc.column) ?? ''))) items.push({ label: /[\u3400-\u9fff]/.test(head + sc.categories.map((c) => c.value).join('')) ? '缺失' : 'NA', color: MISSING_COLOR });
         let x = lx0;
         for (const it of items) {
           const w = lf * 1.3 + textWidth(it.label, lf) + lf * 1.2;

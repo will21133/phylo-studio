@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, safeFileName, svgToPng, type Rendered, type RenderNode, type StyleCommand, type Summary, type TreeStyle } from './api.ts';
 import { Button, Modal, Notice, Splitter, useDialog, useToast, useSaver, useContextMenu, usePref, registerCommands, runCommand, copyText, isMac, type MenuItem } from './ui.tsx';
 import { Icon } from './icons.tsx';
-import { PALETTE } from '../../core/style.ts';
+import { PALETTE, columnTitle } from '../../core/style.ts';
 
 type View = { scale: number; tx: number; ty: number };
 type R = Rendered & { sig: string };
@@ -744,6 +744,11 @@ function AnnotationSection({ s, run, reload, r }: { s: Summary; run: (c: StyleCo
       .catch(() => setCats([]));
   }, [s.id, s.rev, md?.sourceName, st.colorBy?.column]);
   void r;
+  const renameColumn = async (c: string) => {
+    const v = await dialog.ask({ title: '列的显示标题', message: `原列名：${c}。用于色带表头和图例，留空恢复原列名。`, input: columnTitle(st, c), okText: '保存', allowEmpty: true });
+    if (v === null) return;
+    await run([{ op: 'setColumnTitle', column: c, title: v.trim() || null }]);
+  };
   return (
     <Section title="注释">
       <input
@@ -796,7 +801,7 @@ function AnnotationSection({ s, run, reload, r }: { s: Summary; run: (c: StyleCo
               <option value="">无</option>
               {md.columns.map((c) => (
                 <option key={c} value={c}>
-                  {c}
+                  {columnTitle(st, c)}
                 </option>
               ))}
             </select>
@@ -834,9 +839,15 @@ function AnnotationSection({ s, run, reload, r }: { s: Summary; run: (c: StyleCo
           <Row label="色带">
             <div className="strip-list">
               {md.columns.map((c) => (
-                <label key={c} className="check">
-                  <input type="checkbox" checked={st.strips.includes(c)} onChange={(e) => run([{ op: 'setStrips', columns: e.target.checked ? [...st.strips, c] : st.strips.filter((x) => x !== c) }])} /> {c}
-                </label>
+                <div key={c} className="strip-item">
+                  <label className="check" onDoubleClick={(e) => (e.preventDefault(), renameColumn(c))}>
+                    <input type="checkbox" checked={st.strips.includes(c)} onChange={(e) => run([{ op: 'setStrips', columns: e.target.checked ? [...st.strips, c] : st.strips.filter((x) => x !== c) }])} />{' '}
+                    <span className="ellipsis" title={st.columnTitles?.[c] ? `原列名：${c}` : c}>{columnTitle(st, c)}</span>
+                  </label>
+                  <button className="icon-btn strip-edit" title="修改显示标题（色带表头和图例）" aria-label={`修改“${c}”的显示标题`} onClick={() => renameColumn(c)}>
+                    <Icon name="edit" size={12} />
+                  </button>
+                </div>
               ))}
             </div>
           </Row>
@@ -903,7 +914,7 @@ function ExportDialog({ projectId, name, fontSize, onClose }: { projectId: strin
       if (p.mm !== 0) svg = svg.replace(/^<svg([^>]*?) width="[\d.]+" height="[\d.]+"/, `<svg$1 width="${mmW.toFixed(1)}mm" height="${mmH.toFixed(1)}mm"`);
       await save(`${base}.svg`, svg, 'image/svg+xml');
     } else {
-      await save(`${base}.png`, await svgToPng(x.svg, x.width, x.height, pxW / x.width), 'image/png');
+      await save(`${base}.png`, await svgToPng(x.svg, x.width, x.height, pxW / x.width, dpi), 'image/png');
     }
     onClose();
   };

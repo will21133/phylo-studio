@@ -90,8 +90,16 @@ const accessions = (s: string): string[] => {
   return out;
 };
 
-/** 把表格行匹配到树上的物种名，返回 物种名 → 各列值 */
-export function matchMeta(meta: MetaTable, taxa: string[]): { values: Map<string, Record<string, string>>; unmatchedTaxa: string[]; unusedRows: string[] } {
+/**
+ * 把表格行匹配到树上的物种名，返回 物种名 → 各列值。
+ * labels：用户改过的显示名称（原名 → 显示名）。表格第一列可以写原名、显示名，或名字里任意位置的登录号。
+ * unmatchedTaxa 返回显示名称（用户看到的名字），values 仍以原名为键。
+ */
+export function matchMeta(
+  meta: MetaTable,
+  taxa: string[],
+  labels: Record<string, string> = {},
+): { values: Map<string, Record<string, string>>; unmatchedTaxa: string[]; unusedRows: string[] } {
   const byNorm = new Map<string, string[]>();
   const byAcc = new Map<string, string[]>();
   for (const r of meta.rows) {
@@ -102,10 +110,16 @@ export function matchMeta(meta: MetaTable, taxa: string[]): { values: Map<string
   const values = new Map<string, Record<string, string>>();
   const unmatchedTaxa: string[] = [];
   for (const t of taxa) {
-    let r = byNorm.get(norm(t));
-    if (!r) for (const a of accessions(t)) if ((r = byAcc.get(a))) break;
+    const shown = labels[t];
+    const names = shown && shown !== t ? [t, shown] : [t];
+    let r: string[] | undefined;
+    for (const n of names) if ((r = byNorm.get(norm(n)))) break;
+    if (!r) for (const n of names) {
+      for (const a of accessions(n)) if ((r = byAcc.get(a))) break;
+      if (r) break;
+    }
     if (!r) {
-      unmatchedTaxa.push(t);
+      unmatchedTaxa.push(shown || t);
       continue;
     }
     used.add(r);
@@ -135,7 +149,24 @@ export interface ColumnScale {
   categories: { value: string; color: string; count: number }[];
   min: number;
   max: number;
+  /** 数值列：数据中出现的最多小数位数（图例两端按同一精度显示） */
+  decimals: number;
   color: (value: string | undefined) => string;
+}
+
+/** 图例两端的数字：按数据的小数位数统一精度（如 15.3 与 3500.0），很小的数保留两位有效数字 */
+export function legendRange(sc: Pick<ColumnScale, 'min' | 'max' | 'decimals'>): [string, string] {
+  let d = Math.max(0, Math.min(6, sc.decimals));
+  if (d > 0) {
+    const small = [sc.min, sc.max].map(Math.abs).filter((x) => x > 0);
+    const need = small.length ? Math.max(0, 1 - Math.floor(Math.log10(Math.min(...small)))) : 0;
+    d = Math.min(d, Math.max(3, need));
+  }
+  const f = (v: number) => {
+    const t = v.toFixed(d);
+    return /^-0(\.0+)?$/.test(t) ? t.slice(1) : t;
+  };
+  return [f(sc.min), f(sc.max)];
 }
 
 function hsl(h: number, s: number, l: number): string {
@@ -186,12 +217,19 @@ export function columnScale(
     const nums = present.map((v) => Number(v.replace(/,/g, '')));
     const min = Math.min(...nums);
     const max = Math.max(...nums);
+    let decimals = 0;
+    for (const v of present) {
+      const m = /\.(\d+)$/.exec(v.replace(/,/g, '').trim());
+      if (m) decimals = Math.max(decimals, m[1].length);
+      else if (/e/i.test(v)) decimals = Math.max(decimals, 3);
+    }
     return {
       column,
       kind: 'numeric',
       categories: [],
       min,
       max,
+      decimals,
       color: (v) => (v === undefined || !isNum(v) ? MISSING_COLOR : lerpColor(VIRIDIS, max > min ? (Number(v.replace(/,/g, '')) - min) / (max - min) : 0.5)),
     };
   }
@@ -207,6 +245,7 @@ export function columnScale(
     categories: sorted.map((v) => ({ value: v, color: map.get(v)!, count: counts.get(v) ?? 0 })),
     min: 0,
     max: 0,
+    decimals: 0,
     color: (v) => (v === undefined || v === '' ? MISSING_COLOR : (map.get(v) ?? MISSING_COLOR)),
   };
 }
