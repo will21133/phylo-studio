@@ -15,10 +15,13 @@ import {
   formatDuration,
   formatTime,
   copyText,
+  copyRich,
   shortcut,
   type MenuItem,
 } from './ui.tsx';
 import { Icon } from './icons.tsx';
+import { defaultPicks, hitFlags } from '../../core/ncbi.ts';
+import { italicizeNames, partsToHtml } from '../../core/italic.ts';
 import { AlignmentView } from './AlignmentView.tsx';
 import { TreeView } from './TreeView.tsx';
 import { CompareView } from './CompareView.tsx';
@@ -772,7 +775,7 @@ function ResultsPage({ s, view, onView }: { s: Summary; view: View; onView: (v: 
 function MethodsView({ s, seg }: { s: Summary; seg: React.ReactNode }) {
   const toast = useToast();
   const [lang, setLang] = usePref<'zh' | 'en'>('methodsLang', 'zh');
-  const [m, setM] = useState<{ text: string; refs: string[] } | null>(null);
+  const [m, setM] = useState<{ text: string; refs: string[]; names: string[] } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const tree = s.trees.find((t) => t.id === s.activeTreeId);
   useEffect(() => {
@@ -818,7 +821,12 @@ function MethodsView({ s, seg }: { s: Summary; seg: React.ReactNode }) {
         </div>
       </div>
     );
-  const full = m ? `${m.text}\n\n${lang === 'zh' ? '参考文献' : 'References'}\n${m.refs.map((r, i) => `${i + 1}. ${r}`).join('\n')}` : '';
+  const refTitle = lang === 'zh' ? '参考文献' : 'References';
+  const full = m ? `${m.text}\n\n${refTitle}\n${m.refs.map((r, i) => `${i + 1}. ${r}`).join('\n')}` : '';
+  const textParts = m ? italicizeNames(m.text, m.names ?? []) : [];
+  const fullHtml = m
+    ? `<p>${partsToHtml(textParts)}</p><p><b>${refTitle}</b></p><ol>${m.refs.map((r) => `<li>${partsToHtml([{ text: r, italic: false }])}</li>`).join('')}</ol>`
+    : '';
   return (
     <div className="view">
       <div className="view-head">
@@ -833,7 +841,7 @@ function MethodsView({ s, seg }: { s: Summary; seg: React.ReactNode }) {
             English
           </button>
         </div>
-        <Button small icon="copy" onClick={async () => (await copyText(full), toast.ok('已复制'))}>
+        <Button small icon="copy" onClick={async () => (await copyRich(fullHtml, full), toast.ok('已复制'))}>
           复制全部
         </Button>
       </div>
@@ -842,7 +850,7 @@ function MethodsView({ s, seg }: { s: Summary; seg: React.ReactNode }) {
         {err && <Notice kind="warn">{err}</Notice>}
         {m && (
           <>
-            <p className="methods">{m.text}</p>
+            <p className="methods">{textParts.map((p, i) => (p.italic ? <i key={i}>{p.text}</i> : p.text))}</p>
             {m.refs.length > 0 && (
               <>
                 <div className="section-label">{lang === 'zh' ? '参考文献' : 'References'}</div>
@@ -1166,6 +1174,7 @@ function NcbiDialog({ s, onClose, onJob }: { s: Summary; onClose: () => void; on
   const [mode, setMode] = useState<'replace' | 'append'>(s.dataset ? 'append' : 'replace');
   const accs = tab === 'acc' ? text.split(/[\s,;，；、]+/).filter(Boolean) : [...picked];
   const n = accs.length;
+  const flags = useMemo(() => hitFlags(hits ?? []), [hits]);
   const search = async () => {
     if (!term.trim()) return;
     setSearching(true);
@@ -1173,16 +1182,8 @@ function NcbiDialog({ s, onClose, onJob }: { s: Summary; onClose: () => void; on
       const r = await api.ncbiSearch(term, db, 100);
       setHits(r.hits);
       setTotal(r.total);
-      // 默认每个物种选一条长度最接近中位数的（避免选到很短的片段）
-      const lens = r.hits.map((h) => h.length).sort((a, b) => a - b);
-      const med = lens[Math.floor(lens.length / 2)] ?? 0;
-      const best = new Map<string, (typeof r.hits)[number]>();
-      for (const h of r.hits) {
-        const k = h.organism.toLowerCase() || h.accession;
-        const cur = best.get(k);
-        if (!cur || Math.abs(h.length - med) < Math.abs(cur.length - med)) best.set(k, h);
-      }
-      setPicked(new Set([...best.values()].slice(0, 30).map((h) => h.accession)));
+      // 默认每个物种选一条长度接近中位数的；不选 UNVERIFIED、全基因组和长度异常的记录
+      setPicked(new Set(defaultPicks(r.hits)));
     } catch (e) {
       toast.error(e);
     } finally {
@@ -1262,17 +1263,30 @@ function NcbiDialog({ s, onClose, onJob }: { s: Summary; onClose: () => void; on
                       </tr>
                     </thead>
                     <tbody>
-                      {hits.map((h) => (
-                        <tr key={h.accession} onClick={() => toggle(h.accession)} className={picked.has(h.accession) ? 'sel' : ''}>
-                          <td>
-                            <input type="checkbox" checked={picked.has(h.accession)} readOnly />
-                          </td>
-                          <td className="mono">{h.accession}</td>
-                          <td className="ellipsis" title={h.organism}><i>{h.organism}</i></td>
-                          <td className="num">{h.length.toLocaleString()}</td>
-                          <td className="ellipsis" title={h.title}>{h.title}</td>
-                        </tr>
-                      ))}
+                      {hits.map((h) => {
+                        const f = flags.get(h.accession);
+                        const odd = !!f && (f.outlier || f.genome);
+                        return (
+                          <tr
+                            key={h.accession}
+                            onClick={() => toggle(h.accession)}
+                            className={[picked.has(h.accession) ? 'sel' : '', odd ? 'muted-row' : ''].filter(Boolean).join(' ')}
+                            title={f?.outlier ? '长度与多数结果相差较大，默认不选' : f?.genome ? '全基因组记录，默认不选' : f?.unverified ? '未经 GenBank 核实的记录，默认不选' : undefined}
+                          >
+                            <td>
+                              <input type="checkbox" checked={picked.has(h.accession)} readOnly />
+                            </td>
+                            <td className="mono">{h.accession}</td>
+                            <td className="ellipsis" title={h.organism}><i>{h.organism}</i></td>
+                            <td className="num">{h.length.toLocaleString()}</td>
+                            <td className="ellipsis" title={h.title}>
+                              {f?.unverified && <span className="hit-tag warn">UNVERIFIED</span>}
+                              {f?.genome && <span className="hit-tag">全基因组</span>}
+                              {h.title}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

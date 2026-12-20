@@ -351,7 +351,11 @@ select.input { padding-right: 6px; }
 .cat-item { display: flex; align-items: center; gap: 6px; font-size: 12.5px; min-width: 0; cursor: pointer; }
 .cat-swatch { width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0; position: relative; border: 1px solid rgba(0,0,0,.1); }
 .cat-swatch input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
-.strip-list { display: flex; flex-direction: column; gap: 0; }
+.strip-list { display: flex; flex-direction: column; gap: 0; min-width: 0; }
+.strip-item { display: flex; align-items: center; min-width: 0; }
+.strip-item .check { flex: 1; min-width: 0; }
+.strip-item .strip-edit { width: 22px; height: 22px; opacity: 0; }
+.strip-item:hover .strip-edit, .strip-item .strip-edit:focus-visible { opacity: 1; }
 .textarea { height: auto; padding: 6px 8px; font-family: var(--mono); font-size: 12.5px; resize: vertical; line-height: 1.5; }
 
 /* 窄窗口下工具条不换行：标题和按钮保持一行，只有说明文字被截断 */
@@ -359,6 +363,9 @@ select.input { padding-right: 6px; }
 .view-head > .view-meta { flex-shrink: 1; min-width: 0; }
 .check { white-space: nowrap; }
 .ncbi-hits { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.ncbi-hits tr.muted-row td { color: var(--muted); }
+.hit-tag { display: inline-block; margin-right: 6px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; font-size: 10px; line-height: 15px; color: var(--muted); vertical-align: 1px; }
+.hit-tag.warn { color: var(--warn); border-color: currentColor; }
 .ncbi-hits td { cursor: pointer; white-space: nowrap; }
 .ncbi-hits table { table-layout: fixed; }
 .ncbi-hits td.ellipsis { max-width: 0; }

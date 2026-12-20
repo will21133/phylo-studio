@@ -2,6 +2,7 @@ import type { TreeStyle, StyleCommand } from '../../core/style.ts';
 
 export type { TreeStyle, StyleCommand };
 import type { RenameRule } from '../../core/rename.ts';
+import { setPngDpi } from '../../core/pngmeta.ts';
 export type { RenameRule };
 
 export class ApiError extends Error {}
@@ -197,7 +198,7 @@ export const api = {
     req<Rendered>('GET', `/api/projects/${id}/render?interactive=${interactive ? 1 : 0}${selected !== null ? `&selected=${selected}` : ''}${treeId ? `&tree=${encodeURIComponent(treeId)}` : ''}`),
   newick: (id: string, display: boolean) => req<string>('GET', `/api/projects/${id}/export/newick?display=${display ? 1 : 0}`),
   alignmentFasta: (id: string) => req<string>('GET', `/api/projects/${id}/export/alignment`),
-  methods: (id: string, lang: 'zh' | 'en') => req<{ text: string; refs: string[] }>('GET', `/api/projects/${id}/methods?lang=${lang}`),
+  methods: (id: string, lang: 'zh' | 'en') => req<{ text: string; refs: string[]; names: string[] }>('GET', `/api/projects/${id}/methods?lang=${lang}`),
 };
 
 let desktopMode = false;
@@ -245,7 +246,8 @@ export function safeFileName(s: string): string {
   return s.replace(/[\\/:*?"<>|#%\n\r\t]+/g, '_').replace(/\s+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 80) || '未命名';
 }
 
-export async function svgToPng(svg: string, width: number, height: number, scale: number): Promise<Blob> {
+/** dpi：写入 PNG 的分辨率信息（pHYs），排版软件据此识别打印尺寸 */
+export async function svgToPng(svg: string, width: number, height: number, scale: number, dpi?: number): Promise<Blob> {
   const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
   try {
     const img = new Image();
@@ -263,7 +265,11 @@ export async function svgToPng(svg: string, width: number, height: number, scale
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    return await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('图片生成失败'))), 'image/png'));
+    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('图片生成失败'))), 'image/png'));
+    if (!dpi) return blob;
+    // 超过最大尺寸被缩小时，按实际像素数换算 dpi，保证打印尺寸不变
+    const bytes = setPngDpi(new Uint8Array(await blob.arrayBuffer()), scale > 0 ? (dpi * s) / scale : dpi);
+    return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'image/png' });
   } finally {
     URL.revokeObjectURL(url);
   }
