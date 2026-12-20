@@ -203,8 +203,10 @@ function StartPage({ info }: { info: Info | null }) {
         return;
       }
       const p = await api.create(f.name.replace(/\.[^.]+$/, '') || '未命名项目');
-      if (/^\s*\(/.test(text) || /begin\s+trees/i.test(text)) await api.importTree(p.id, text, f.name);
-      else await api.importSeqs(p.id, text, f.name);
+      if (/^\uFEFF?\s*(\[[^\]]*\]\s*)*\(/.test(text) || /begin\s+trees/i.test(text)) {
+        const r = await api.importTree(p.id, text, f.name);
+        if (r.warnings.length) toast.info(r.warnings.slice(0, 3).join(' '));
+      } else await api.importSeqs(p.id, text, f.name);
       go({ page: 'project', id: p.id, view: 'sequences' });
     } catch (e) {
       toast.error(e);

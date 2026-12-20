@@ -86,7 +86,7 @@ test('样式：撤销/重做、无变化不记录、历史记录', () => {
 
 test('导入树：带支持度的 Newick 和带 TRANSLATE 的 NEXUS', () => {
   const p = svc.createProject('导入树');
-  svc.importTree(p.id, '((a:1,b:1)0.95:1,(c:1,d:1)87:1,e:1);', 't.nwk');
+  svc.importTree(p.id, '((a:1,b:1)0.95:1,(c:1,d:1)0.87:1,e:1);', 't.nwk'); // 比例（0–1）按整棵树换算为百分数
   const t = svc.store.read(p.id).trees[0];
   const vals = Object.values(t.supports).sort();
   assert.deepEqual(vals, [87, 95]);

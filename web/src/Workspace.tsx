@@ -114,8 +114,9 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
       location.hash = `#/p/${p.id}/${p.trees.length ? 'tree' : 'sequences'}`;
       return;
     }
-    if (/^\s*\(/.test(text) || /begin\s+trees/i.test(text)) {
-      await api.importTree(s.id, text, fileName);
+    if (/^\uFEFF?\s*(\[[^\]]*\]\s*)*\(/.test(text) || /begin\s+trees/i.test(text)) {
+      const r = await api.importTree(s.id, text, fileName);
+      if (r.warnings.length) toast.info(r.warnings.slice(0, 3).join(' ') + (r.warnings.length > 3 ? ` 另有 ${r.warnings.length - 3} 条提示。` : ''));
       toast.ok('已导入树');
       await reload();
       onView('tree');
@@ -267,7 +268,8 @@ export function Workspace({ id, view, info, onView }: { id: string; view: View; 
           e.target.value = '';
           if (!f) return;
           try {
-            await api.importTree(s.id, await readFileText(f), f.name);
+            const r = await api.importTree(s.id, await readFileText(f), f.name);
+            if (r.warnings.length) toast.info(r.warnings.slice(0, 3).join(' ') + (r.warnings.length > 3 ? ` 另有 ${r.warnings.length - 3} 条提示。` : ''));
             toast.ok('已导入树');
             await reload();
             onView('tree');

@@ -2,6 +2,7 @@ import { UserError, hashString, newId } from '../core/util.ts';
 import { parseSequenceFile, toFasta, alignmentStats, normalizeForType, typeLabel, type Seq, type SeqType } from '../core/seqio.ts';
 import { parseNewick, toNewick, leafNames, collectSplits, compareTrees } from '../core/tree.ts';
 import { trimGappyColumns } from '../core/trim.ts';
+import { parseTreeFile, extractSupports, supportChoiceNote, stripNodeAnnotations, matchTaxa, taxaMatchReport, renameLeaves, SUPPORT_NOTE_PREFIX } from '../core/treeimport.ts';
 import { parseAccessions, fetchNcbi, searchNcbi, recordsToFasta, MAX_ACCESSIONS, type NcbiDb, type NameStyle, type NcbiRecord } from '../core/ncbi.ts';
 import { buildMetaTable, matchMeta, columnScale } from '../core/annotate.ts';
 import { encode, baseWeights, distanceMatrix, type DistModel, type GapMode } from '../core/distance.ts';
@@ -431,6 +432,7 @@ export class Service {
             supports,
             nTaxa: leafNames(parsed).length,
             warnings: Array.isArray(tr.warnings) ? tr.warnings.filter((w: unknown) => typeof w === 'string') : [],
+            ...importSupportSets(tr),
           });
         } catch {
           warnings.push('有一棵树的数据损坏，已跳过。');
@@ -438,6 +440,7 @@ export class Service {
       }
       t.activeTreeId = t.trees.at(-1)?.id ?? null;
       t.style = sanitizeStyle(q.style);
+      if (typeof q.rootChosen === 'boolean') t.rootChosen = q.rootChosen;
       const md = q.metadata;
       if (md && Array.isArray(md.columns) && Array.isArray(md.rows) && md.columns.every((c: unknown) => typeof c === 'string') && md.rows.every((r: unknown) => Array.isArray(r) && r.every((x) => typeof x === 'string'))) {
         t.metadata = {
@@ -541,52 +544,82 @@ export class Service {
   }
 
   importTree(id: string, text: string, fileName: string, source: Actor = 'user'): Project {
-    let nwk = String(text ?? '').trim();
-    if (/^#nexus/i.test(nwk)) {
-      const m = /\btree\s+[^=]+=\s*(\[[^\]]*\]\s*)?([^;]+;)/i.exec(nwk);
-      if (!m) throw new UserError('NEXUS 文件里没有找到树（TREE 语句）。');
-      nwk = m[2];
-      // 处理 TRANSLATE 表
-      const tr = /\btranslate\b([\s\S]*?);/i.exec(text);
-      if (tr) {
-        const map = new Map<string, string>();
-        for (const part of tr[1].split(',')) {
-          const mm = /^\s*(\S+)\s+(.+?)\s*$/.exec(part);
-          if (mm) map.set(mm[1], mm[2].replace(/^'(.*)'$/, '$1'));
-        }
-        const t = parseNewick(nwk);
-        const st = [t];
-        while (st.length) {
-          const n = st.pop()!;
-          if (!n.children.length && n.name && map.has(n.name)) n.name = map.get(n.name);
-          st.push(...n.children);
-        }
-        nwk = toNewick(t);
-      }
-    }
-    const t = parseNewick(nwk);
-    const supports: Record<string, number> = {};
-    for (const [k, v] of collectSplits(t)) if (v !== undefined && v >= 0 && v <= 100) supports[k] = v <= 1 && v > 0 ? Math.round(v * 100) : Math.round(v);
-    const st = [t];
-    while (st.length) {
-      const n = st.pop()!;
-      delete n.label;
-      st.push(...n.children);
-    }
+    return this.importTreeReport(id, text, fileName, source).project;
+  }
+
+  /**
+   * 导入树并返回说明（物种名对应情况、支持度读取方式等）。
+   * opts.support：有多组支持度时选择显示第几组（从 1 开始），默认显示标签的最后一个值。
+   */
+  importTreeReport(id: string, text: string, fileName: string, source: Actor = 'user', opts: { support?: number } = {}) {
+    const parsed = parseTreeFile(String(text ?? ''));
+    const t = parsed.tree;
     const name = checkName(fileName || '导入的树', '文件名');
-    return this.store.update(id, (p) => {
-      const rec: TreeRecord = {
+    const warnings: string[] = [...parsed.notes];
+    let rec!: TreeRecord;
+    const { project } = this.store.update(id, (p) => {
+      const seqNames = p.dataset?.sequences.map((x) => x.name) ?? [];
+      const leaves = leafNames(t);
+      let renamed = 0;
+      if (seqNames.length) {
+        const m = matchTaxa(leaves, seqNames);
+        renamed = m.renames.size;
+        if (renamed) renameLeaves(t, m.renames);
+        warnings.push(...taxaMatchReport(m, leaves.length, seqNames.length));
+      }
+      const sup = extractSupports(t);
+      stripNodeAnnotations(t);
+      let choice = sup.defaultId;
+      if (opts.support !== undefined) {
+        const k = opts.support;
+        if (!Number.isInteger(k) || k < 1 || k > sup.sets.length)
+          throw new UserError(sup.sets.length > 1 ? `support 应为 1 到 ${sup.sets.length} 之间的整数（${sup.sets.map((x, j) => `${j + 1}=${x.name}`).join('，')}）。` : '这棵树只有一组支持度（或没有支持度），不需要选择 support。');
+        choice = sup.sets[k - 1].id;
+      }
+      const chosen = sup.sets.find((x) => x.id === choice);
+      const note = supportChoiceNote(sup.sets, choice);
+      const treeWarnings = [...sup.notes.map((x) => SUPPORT_NOTE_PREFIX + x)];
+      if (note) treeWarnings.push(note);
+      if (renamed) treeWarnings.push(`导入时有 ${renamed} 个物种名按序列名做了对应（下划线/空格或大小写不同）。`);
+      warnings.push(...treeWarnings.filter((x) => !x.startsWith('导入时')));
+      rec = {
         id: newId('t'),
         name: `导入：${name}`,
         createdAt: new Date().toISOString(),
         source: 'imported',
         newick: toNewick(t),
-        supports,
-        nTaxa: leafNames(t).length,
-        warnings: [],
+        supports: chosen ? { ...chosen.values } : {},
+        nTaxa: leaves.length,
+        warnings: treeWarnings,
       };
+      if (sup.sets.length > 1) {
+        rec.supportSets = sup.sets;
+        rec.supportChoice = choice;
+      }
       addTree(p, rec);
-      log(p, source, `导入树“${name}”（${rec.nTaxa} 个物种）`);
+      autoRoot(p);
+      log(p, source, `导入树“${name}”（${rec.nTaxa} 个物种${renamed ? `，${renamed} 个物种名已按序列名对应` : ''}）`);
+    });
+    return { project, tree: rec, warnings, supportSets: (rec.supportSets ?? []).map((x) => ({ id: x.id, name: x.name })), supportChoice: rec.supportChoice ?? null };
+  }
+
+  /** 有多组支持度时选择显示哪一组 */
+  setTreeSupport(id: string, treeId: string, setId: string, source: Actor = 'user'): Project {
+    return this.store.update(id, (p) => {
+      const t = p.trees.find((x) => x.id === treeId);
+      if (!t) throw new UserError('找不到这棵树。');
+      const set = t.supportSets?.find((x) => x.id === setId);
+      if (!set) throw new UserError(t.supportSets?.length ? `没有这组支持度。可选：${t.supportSets.map((x) => x.name).join('、')}。` : '这棵树只有一组支持度，不需要选择。');
+      if (t.supportChoice === set.id) return;
+      t.supportChoice = set.id;
+      t.supports = { ...set.values };
+      const note = supportChoiceNote(t.supportSets!, set.id);
+      const k = t.warnings.findIndex((w) => w.startsWith(SUPPORT_NOTE_PREFIX) && w.includes('当前显示'));
+      if (note) {
+        if (k >= 0) t.warnings[k] = note;
+        else t.warnings.push(note);
+      }
+      log(p, source, `“${t.name}”的支持度改为显示${set.name}`);
     }).project;
   }
 
@@ -673,6 +706,7 @@ export class Service {
           warnings: r.warnings,
         };
         addTree(q, rec);
+        autoRoot(q);
         log(q, source, `完成建树：${label}${r.bestModel ? `（模型 ${r.bestModel}）` : ''}`);
       });
     };
@@ -706,6 +740,7 @@ export class Service {
     return this.store.update(id, (p) => {
       if (!p.trees.some((t) => t.id === treeId)) throw new UserError('找不到这棵树。');
       p.activeTreeId = treeId;
+      autoRoot(p);
     }).project;
   }
 
@@ -725,6 +760,7 @@ export class Service {
       if (!t) throw new UserError('找不到这棵树。');
       p.trees = p.trees.filter((x) => x.id !== treeId);
       if (p.activeTreeId === treeId) p.activeTreeId = p.trees.at(-1)?.id ?? null;
+      autoRoot(p);
       log(p, source, `删除了“${t.name}”`);
     }).project;
   }
@@ -737,11 +773,16 @@ export class Service {
     return this.store.update(id, (p) => {
       let s = p.style;
       for (const c of cmds) s = applyStyleCommand(s, c);
+      if (cmds.some((c) => c.op === 'setRoot')) p.rootChosen = true;
       if (JSON.stringify(s) === JSON.stringify(p.style)) return;
       p.undo.push(p.style);
       if (p.undo.length > MAX_UNDO) p.undo.shift();
       p.redo = [];
       p.style = s;
+      if (!cmds.some((c) => c.op === 'setRoot') && cmds.some((c) => c.op === 'reset')) {
+        p.rootChosen = false;
+        autoRoot(p);
+      }
       log(p, source, description ?? describe(cmds));
     }).project;
   }
@@ -752,6 +793,7 @@ export class Service {
       if (!prev) throw new UserError('没有可以撤销的操作。');
       p.redo.push(p.style);
       p.style = prev;
+      autoRoot(p);
       log(p, source, '撤销');
     }).project;
   }
@@ -762,6 +804,7 @@ export class Service {
       if (!next) throw new UserError('没有可以重做的操作。');
       p.undo.push(p.style);
       p.style = next;
+      autoRoot(p);
       log(p, source, '重做');
     }).project;
   }
@@ -883,6 +926,8 @@ export class Service {
         warnings: t.warnings,
         stale: !!t.alignmentHash && (!aln || t.alignmentHash !== aln.hash),
         hasSupport: Object.keys(t.supports).length > 0,
+        supportSets: t.supportSets?.map((x) => ({ id: x.id, name: x.name })) ?? [],
+        supportChoice: t.supportChoice ?? null,
       })),
       activeTreeId: p.activeTreeId,
       metadata: p.metadata
@@ -917,6 +962,40 @@ function addTree(p: Project, rec: TreeRecord) {
     if (removable >= 0) p.trees.splice(removable, 1);
   }
   p.activeTreeId = rec.id;
+}
+
+/** 用户是否明确选择过定根方式（旧项目：外类群定根，或历史记录里有定根操作，也算） */
+function rootIsExplicit(p: Project): boolean {
+  if (p.style.root.mode === 'outgroup') return true;
+  if (p.rootChosen !== undefined) return p.rootChosen;
+  return p.history.some((h) => /定根$|^按原样显示根$/.test(h.text));
+}
+
+/**
+ * 用户没有明确选择定根方式时，根随当前树而定：导入的树保留文件中的根（原样），
+ * 建出的树（IQ-TREE / NJ 输出是无根树）用中点定根。
+ */
+function autoRoot(p: Project) {
+  if (rootIsExplicit(p)) return;
+  const t = p.trees.find((x) => x.id === p.activeTreeId);
+  if (!t) return;
+  const mode = t.source === 'imported' ? 'asis' : 'midpoint';
+  if (p.style.root.mode !== mode) p.style = { ...p.style, root: { mode } };
+}
+
+/** 从项目文件中读取多组支持度（校验后） */
+function importSupportSets(tr: any): Pick<TreeRecord, 'supportSets' | 'supportChoice'> {
+  if (!Array.isArray(tr?.supportSets)) return {};
+  const sets: NonNullable<TreeRecord['supportSets']> = [];
+  for (const x of tr.supportSets.slice(0, 10)) {
+    if (!x || typeof x.id !== 'string' || typeof x.name !== 'string' || !x.values || typeof x.values !== 'object') continue;
+    const values: Record<string, number> = {};
+    for (const [k, v] of Object.entries(x.values)) if (typeof v === 'number' && v >= 0 && v <= 100) values[k] = v;
+    sets.push({ id: x.id.slice(0, 40), name: x.name.slice(0, 80), values });
+  }
+  if (sets.length < 2) return {};
+  const choice = sets.some((x) => x.id === tr.supportChoice) ? tr.supportChoice : sets.at(-1)!.id;
+  return { supportSets: sets, supportChoice: choice };
 }
 
 function short(key: string): string {

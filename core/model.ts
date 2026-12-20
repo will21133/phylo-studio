@@ -64,6 +64,9 @@ export interface TreeRecord {
   engineVersion?: string;
   durationMs?: number;
   warnings: string[];
+  /** 导入的树有多组支持度（如 IQ-TREE 的 SH-aLRT/UFBoot）时的全部数据；supports 是当前显示的那一组 */
+  supportSets?: { id: string; name: string; values: Record<string, number> }[];
+  supportChoice?: string;
 }
 
 export interface HistoryEntry {
@@ -84,6 +87,8 @@ export interface Project {
   trees: TreeRecord[];
   activeTreeId: string | null;
   style: TreeStyle;
+  /** 用户是否明确选择过定根方式；没有时导入的树按原样显示根，建出的树用中点定根 */
+  rootChosen?: boolean;
   /** 物种注释表（地区、宿主、年份等），用于按列上色、色带和图例 */
   metadata?: MetaTable | null;
   undo: TreeStyle[];

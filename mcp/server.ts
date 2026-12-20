@@ -702,10 +702,17 @@ export function createMcpServer(service: Service): McpServer {
     'import_tree',
     {
       title: '导入树',
-      description: '导入 Newick 或 NEXUS 格式的树（file_path 或 content），成为当前显示的树。物种名应与项目中的序列名一致（没有序列也可以单独导入树来画图）。',
-      inputSchema: { project_id: pid, file_path: z.string().optional(), content: z.string().optional(), name: z.string().optional() },
+      description:
+        '导入 Newick 或 NEXUS 格式的树（file_path 或 content），成为当前显示的树；没有指定过定根方式时按文件中的根显示。物种名应与项目中的序列名一致；只差下划线/空格或大小写时会自动对应到序列名，对不上的会在 warnings 中列出（没有序列也可以单独导入树来画图）。支持 IQ-TREE 的“SH-aLRT/UFBoot”双值标签和 FigTree/MrBayes/BEAST 的 [&label=…]、[&prob=…]、[&posterior=…] 注释。',
+      inputSchema: {
+        project_id: pid,
+        file_path: z.string().optional(),
+        content: z.string().optional(),
+        name: z.string().optional(),
+        support: z.number().int().min(1).optional().describe('节点上有多组支持度（如“85.3/95”）时显示第几组，从 1 开始；默认显示最后一个值（IQ-TREE 约定为 UFBoot）'),
+      },
     },
-    wrap(({ project_id, file_path, content, name }: { project_id: string; file_path?: string; content?: string; name?: string }) => {
+    wrap(({ project_id, file_path, content, name, support }: { project_id: string; file_path?: string; content?: string; name?: string; support?: number }) => {
       let text = content;
       let fname = name;
       if (file_path) {
@@ -716,9 +723,14 @@ export function createMcpServer(service: Service): McpServer {
         fname = fname ?? basename(p);
       }
       if (!text) throw new UserError('请提供 file_path 或 content。');
-      const proj = service.importTree(project_id, text, fname ?? '导入的树', AI);
-      const t = proj.trees.find((x) => x.id === proj.activeTreeId);
-      return { tree_id: t?.id, name: t?.name, taxa: t?.nTaxa, warnings: t?.warnings ?? [] };
+      const r = service.importTreeReport(project_id, text, fname ?? '导入的树', AI, { support });
+      return {
+        tree_id: r.tree.id,
+        name: r.tree.name,
+        taxa: r.tree.nTaxa,
+        warnings: r.warnings,
+        support_sets: r.supportSets.map((x, i) => ({ index: i + 1, name: x.name, shown: x.id === r.supportChoice })),
+      };
     }),
   );
 
