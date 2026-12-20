@@ -182,6 +182,7 @@ export const api = {
   openDataFolder: () => req('POST', '/api/open-data-folder'),
   importTree: (id: string, text: string, fileName: string) => req('POST', `/api/projects/${id}/import-tree`, { text, fileName }),
   example: (id: string) => req<{ warnings: string[]; aligned: boolean; count: number }>('POST', `/api/projects/${id}/example`),
+  setDataType: (id: string, type: 'dna' | 'protein') => req<{ type: string; changed: boolean; realign: boolean }>('POST', `/api/projects/${id}/data-type`, { type }),
   removeSeqs: (id: string, names: string[]) => req('POST', `/api/projects/${id}/remove-sequences`, { names }),
   align: (id: string, method: 'mafft' | 'builtin', strategy: 'auto' | 'linsi' | 'fftns2' = 'auto') => req<Job>('POST', `/api/projects/${id}/align`, { method, strategy }),
   build: (id: string, params: unknown) => req<Job>('POST', `/api/projects/${id}/build`, { params }),

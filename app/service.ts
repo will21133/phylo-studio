@@ -1,5 +1,5 @@
 import { UserError, hashString, newId } from '../core/util.ts';
-import { parseSequenceFile, toFasta, alignmentStats, type Seq } from '../core/seqio.ts';
+import { parseSequenceFile, toFasta, alignmentStats, normalizeForType, typeLabel, type Seq, type SeqType } from '../core/seqio.ts';
 import { parseNewick, toNewick, leafNames, collectSplits, compareTrees } from '../core/tree.ts';
 import { trimGappyColumns } from '../core/trim.ts';
 import { parseAccessions, fetchNcbi, searchNcbi, recordsToFasta, MAX_ACCESSIONS, type NcbiDb, type NameStyle, type NcbiRecord } from '../core/ncbi.ts';
@@ -86,10 +86,11 @@ export class Service {
 
   // ---------- 数据 ----------
 
-  importSequences(id: string, text: string, fileName: string, source: Actor = 'user', mode: 'replace' | 'append' = 'replace', fromJob = false) {
+  importSequences(id: string, text: string, fileName: string, source: Actor = 'user', mode: 'replace' | 'append' = 'replace', fromJob = false, type?: SeqType) {
     if (!fromJob && this.jobs.running(id)) throw new UserError('有任务正在运行，请等它完成或取消后再导入。');
-    if (mode === 'append') return this.appendSequences(id, text, fileName, source);
-    const parsed = parseSequenceFile(text);
+    if (type !== undefined) checkSeqType(type);
+    if (mode === 'append') return this.appendSequences(id, text, fileName, source, type);
+    const parsed = parseSequenceFile(text, { type });
     if (parsed.sequences.length < 2) {
       throw new UserError('文件里只有 1 条序列。建树至少需要 3 条序列，请导入包含多条序列的文件；如果是要加到现有数据里，请选择“追加”。');
     }
@@ -119,8 +120,8 @@ export class Service {
     return { project, warnings: parsed.warnings, aligned: parsed.aligned, type: parsed.type, count: parsed.sequences.length };
   }
 
-  private appendSequences(id: string, text: string, fileName: string, source: Actor) {
-    const parsed = parseSequenceFile(text);
+  private appendSequences(id: string, text: string, fileName: string, source: Actor, type?: SeqType) {
+    const parsed = parseSequenceFile(text, { type });
     const src = checkName(fileName || '追加的序列', '文件名');
     const warnings = [...parsed.warnings];
     let added = 0;
@@ -153,6 +154,50 @@ export class Service {
       log(p, source, `追加 ${added} 条序列（${src}），需要重新比对`);
     });
     return { project, warnings, aligned: false, type: parsed.type, count: project.dataset!.sequences.length, added };
+  }
+
+  /**
+   * 修改数据类型（自动判断有误时使用）。
+   * 程序比对（MAFFT / 内置）的打分方式依赖类型，需要重新比对；文件自带的比对保留。
+   * 按原类型建的树标记为过期；改回原类型时恢复。
+   */
+  setDataType(id: string, type: SeqType, source: Actor = 'user') {
+    checkSeqType(type);
+    if (this.jobs.running(id)) throw new UserError('有任务正在运行，请等它完成或取消后再修改数据类型。');
+    const cur = this.store.read(id);
+    if (!cur.dataset) throw new UserError('还没有导入序列。');
+    if (cur.dataset.type === type) return { project: cur, type, changed: false, realign: false };
+    let changed = false;
+    let realign = false;
+    const { project } = this.store.update(id, (p) => {
+      if (!p.dataset) throw new UserError('还没有导入序列。');
+      const old = p.dataset.type;
+      if (old === type) return;
+      const seqs = normalizeForType(p.dataset.sequences, type);
+      const hashOf = (xs: Seq[]) => hashString(xs.map((x) => x.name + '\n' + x.seq).join('\n'));
+      const oldHash = p.dataset.hash;
+      p.dataset.sequences = seqs;
+      p.dataset.type = type;
+      p.dataset.hash = hashOf(seqs);
+      if (p.alignment?.method === 'input' && p.alignment.datasetHash === oldHash) {
+        const a = p.alignment;
+        a.sequences = normalizeForType(a.sequences, type);
+        if (a.untrimmed) a.untrimmed = normalizeForType(a.untrimmed, type);
+        a.datasetHash = p.dataset.hash;
+        a.hash = hashOf(a.sequences);
+      } else if (p.alignment) {
+        p.alignment = null;
+        realign = true;
+      }
+      for (const t of p.trees) {
+        if (!t.alignmentHash) continue;
+        if (t.alignmentHash.endsWith(`@${type}`)) t.alignmentHash = t.alignmentHash.slice(0, -type.length - 1);
+        else if (!t.alignmentHash.includes('@')) t.alignmentHash = `${t.alignmentHash}@${old}`;
+      }
+      changed = true;
+      log(p, source, `数据类型从${typeLabel(old)}改为${typeLabel(type)}${realign ? '，需要重新比对' : ''}`);
+    });
+    return { project, type, changed, realign };
   }
 
   /** 批量改显示名称：preview=true 只返回将要发生的变化 */
@@ -859,6 +904,10 @@ export class Service {
   async engines() {
     return detectEngines();
   }
+}
+
+function checkSeqType(type: unknown): asserts type is SeqType {
+  if (type !== 'dna' && type !== 'protein') throw new UserError('数据类型只能是 dna（DNA）或 protein（蛋白质）。');
 }
 
 function addTree(p: Project, rec: TreeRecord) {

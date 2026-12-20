@@ -199,13 +199,17 @@ export function makeServer(service: Service, port = PORT) {
       return { dataset: p.dataset?.sequences ?? [], alignment: p.alignment?.sequences ?? null, type: p.dataset?.type ?? null };
     }],
     ['POST', /^\/api\/projects\/([^/]+)\/import$/, (m, b) => {
-      const r = service.importSequences(m[1], String(b.text ?? ''), String(b.fileName ?? ''), 'user', b.mode === 'append' ? 'append' : 'replace');
+      const r = service.importSequences(m[1], String(b.text ?? ''), String(b.fileName ?? ''), 'user', b.mode === 'append' ? 'append' : 'replace', false, b.type || undefined);
       return { warnings: r.warnings, aligned: r.aligned, type: r.type, count: r.count, added: (r as any).added };
     }],
     ['POST', /^\/api\/projects\/([^/]+)\/import-tree$/, (m, b) => (service.importTree(m[1], String(b.text ?? ''), String(b.fileName ?? '')), { ok: true })],
     ['POST', /^\/api\/projects\/([^/]+)\/example$/, (m) => {
       const r = service.loadExample(m[1]);
       return { warnings: r.warnings, aligned: r.aligned, type: r.type, count: r.count };
+    }],
+    ['POST', /^\/api\/projects\/([^/]+)\/data-type$/, (m, b) => {
+      const r = service.setDataType(m[1], b.type);
+      return { type: r.type, changed: r.changed, realign: r.realign };
     }],
     ['POST', /^\/api\/projects\/([^/]+)\/remove-sequences$/, (m, b) => (service.removeSequences(m[1], b.names), { ok: true })],
     ['POST', /^\/api\/projects\/([^/]+)\/align$/, (m, b) => service.startAlign(m[1], b.method, 'user', ['auto', 'linsi', 'fftns2'].includes(b.strategy) ? b.strategy : 'auto')],

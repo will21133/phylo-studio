@@ -492,6 +492,24 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
     }
   };
 
+  const changeType = async (type: 'dna' | 'protein') => {
+    if (!s.dataset || type === s.dataset.type || busy) return;
+    const label = type === 'dna' ? 'DNA' : '蛋白质';
+    const needRealign = !!s.alignment && s.alignment.method !== 'input';
+    const hasTrees = s.trees.some((t) => t.source === 'built');
+    if (needRealign || hasTrees) {
+      const notes = [needRealign ? '当前比对将被清除，需要重新比对' : '', hasTrees ? '已建的树会标记为过期' : ''].filter(Boolean).join('；');
+      if (!(await dialog.ask({ title: '修改数据类型', message: `改为${label}？${notes}。`, okText: '修改' }))) return;
+    }
+    try {
+      await api.setDataType(s.id, type);
+      toast.ok(`已改为${label}`);
+      await reload();
+    } catch (e) {
+      toast.error(e);
+    }
+  };
+
   useEffect(() => registerCommands({ deleteSelected: sel.size && !busy ? removeSelected : undefined }), [sel, busy, s.id]);
 
   if (!s.dataset) {
@@ -540,8 +558,12 @@ function SequencesView({ s, reload, busy }: { s: Summary; reload: () => Promise<
       <div className="view-head">
         <div className="view-title">序列</div>
         <div className="view-meta">
-          {s.dataset.count} 条 · {s.dataset.type === 'dna' ? 'DNA' : '蛋白质'} · 长度 {s.dataset.minLength === s.dataset.maxLength ? s.dataset.minLength : `${s.dataset.minLength}–${s.dataset.maxLength}`} · {s.dataset.sourceName}
+          {s.dataset.count} 条 · 长度 {s.dataset.minLength === s.dataset.maxLength ? s.dataset.minLength : `${s.dataset.minLength}–${s.dataset.maxLength}`} · {s.dataset.sourceName}
         </div>
+        <select className="input input-small" value={s.dataset.type} disabled={busy} onChange={(e) => changeType(e.target.value as 'dna' | 'protein')} aria-label="数据类型" title="数据类型">
+          <option value="dna">DNA</option>
+          <option value="protein">蛋白质</option>
+        </select>
         <span className="spacer" />
         <div className="input-icon">
           <Icon name="search" size={14} />

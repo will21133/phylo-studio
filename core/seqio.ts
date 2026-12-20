@@ -15,15 +15,34 @@ export interface ParsedFile {
   warnings: string[];
 }
 
+export interface ParseOptions {
+  /** 指定数据类型，不做自动判断 */
+  type?: SeqType;
+}
+
 export const MAX_SEQUENCES = 5000;
 export const MAX_TOTAL_CHARS = 60_000_000;
 
-const DNA_CHARS = new Set('ACGTUN'.split(''));
+/** 解析器的原始结果：序列和文件里声明的特殊符号 */
+interface RawParse {
+  seqs: Seq[];
+  /** 匹配字符：表示“与第一条序列相同” */
+  matchChar?: string;
+  gapChar?: string;
+  missingChar?: string;
+  declaredType?: SeqType;
+}
+
+const ACGTU = new Set('ACGTU'.split(''));
+/** 完整的 IUPAC 核苷酸符号 */
+const NUC_IUPAC = new Set('ACGTURYKMSWBDHVN'.split(''));
 const DNA_VALID = /^[ACGTURYKMSWBDHVN\-?]*$/;
 const PROTEIN_VALID = /^[ACDEFGHIKLMNPQRSTVWYXBZJUO*\-?]*$/;
 
+export const typeLabel = (t: SeqType) => (t === 'dna' ? 'DNA' : '蛋白质');
+
 /** 读取任意支持格式的序列文件。所有错误都抛出 UserError，消息可直接给用户看。 */
-export function parseSequenceFile(rawText: string): ParsedFile {
+export function parseSequenceFile(rawText: string, opts: ParseOptions = {}): ParsedFile {
   if (typeof rawText !== 'string') throw new UserError('文件内容无法读取。');
   const text = rawText.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
   if (text.length > MAX_TOTAL_CHARS) {
@@ -33,10 +52,10 @@ export function parseSequenceFile(rawText: string): ParsedFile {
   if (!firstLine) throw new UserError('文件是空的。');
 
   let format: ParsedFile['format'];
-  let raw: Seq[];
+  let raw: RawParse;
   if (firstLine.startsWith('>')) {
     format = 'FASTA';
-    raw = parseFasta(text);
+    raw = { seqs: parseFasta(text) };
   } else if (/^#nexus/i.test(firstLine)) {
     format = 'NEXUS';
     raw = parseNexus(text);
@@ -45,33 +64,122 @@ export function parseSequenceFile(rawText: string): ParsedFile {
     raw = parseMega(text);
   } else if (/^\d+\s+\d+/.test(firstLine)) {
     format = 'PHYLIP';
-    raw = parsePhylip(text);
+    raw = { seqs: parsePhylip(text) };
   } else {
     throw new UserError(
       '无法识别文件格式。目前支持 FASTA（以 > 开头）、PHYLIP、NEXUS 和 MEGA (.meg) 格式。',
     );
   }
-  return finalize(format, raw);
+  return finalize(format, raw, opts);
 }
 
-function finalize(format: ParsedFile['format'], raw: Seq[]): ParsedFile {
+const isSymbol = (c: string | undefined): c is string => !!c && c.length === 1 && !/[A-Za-z0-9\s]/.test(c);
+
+/** 把“与第一条序列相同”的匹配字符换成第一条序列同一列的字符 */
+function resolveMatchChar(seqs: Seq[], mc: string) {
+  const ref = seqs[0].seq;
+  if (ref.includes(mc)) {
+    throw new UserError(`第一条序列“${seqs[0].name}”里有匹配字符“${mc}”。匹配字符表示“与第一条序列相同”，第一条序列必须写出完整的碱基或氨基酸。`);
+  }
+  for (let i = 1; i < seqs.length; i++) {
+    const s = seqs[i];
+    if (!s.seq.includes(mc)) continue;
+    let out = '';
+    for (let j = 0; j < s.seq.length; j++) {
+      const c = s.seq[j];
+      if (c !== mc) out += c;
+      else if (j < ref.length) out += ref[j];
+      else throw new UserError(`序列“${s.name}”第 ${j + 1} 位是匹配字符“${mc}”，但第一条序列没有这么长，无法确定对应的字符。`);
+    }
+    s.seq = out;
+  }
+}
+
+interface Composition {
+  total: number;
+  acgtu: number;
+  n: number;
+  nonNuc: number;
+}
+
+function composition(seq: string): Composition {
+  const r: Composition = { total: 0, acgtu: 0, n: 0, nonNuc: 0 };
+  for (const c of seq) {
+    if (c === '-' || c === '?' || c === '*') continue;
+    r.total++;
+    if (ACGTU.has(c)) r.acgtu++;
+    else if (c === 'N') r.n++;
+    else if (!NUC_IUPAC.has(c)) r.nonNuc++;
+  }
+  return r;
+}
+
+/**
+ * 像不像核酸：A/C/G/T/U/N 占绝大多数；或者全部字符都是 IUPAC 核苷酸符号（含 R Y K M S W B D H V 等模糊碱基）
+ * 且 A/C/G/T/U 占比不太低。蛋白质几乎总会含有 E F I L P Q 等核苷酸符号以外的字母。
+ */
+function looksNucleotide(c: Composition): boolean {
+  if (c.total === 0) return false;
+  return (c.acgtu + c.n) / c.total >= 0.9 || (c.nonNuc === 0 && c.acgtu / c.total >= 0.4);
+}
+
+const quoteList = (names: string[], max = 5) => names.slice(0, max).map((x) => `“${x}”`).join('、') + (names.length > max ? ` 等 ${names.length} 条` : '');
+
+/** 按指定类型检查并规范化序列（DNA 的 U 转为 T）。字符不合法时抛出 UserError。 */
+export function normalizeForType(seqs: Seq[], type: SeqType): Seq[] {
+  const ok = type === 'dna' ? DNA_VALID : PROTEIN_VALID;
+  return seqs.map((s) => {
+    const seq = type === 'dna' ? s.seq.replace(/U/g, 'T') : s.seq;
+    if (!ok.test(seq)) {
+      const bad = [...seq].find((c) => !ok.test(c)) ?? '?';
+      throw new UserError(
+        `序列“${s.name}”里有不认识的字符“${bad}”（按${typeLabel(type)}序列判断）。请检查文件是否混入了其他内容。`,
+      );
+    }
+    return { name: s.name, seq };
+  });
+}
+
+function finalize(format: ParsedFile['format'], raw: RawParse, opts: ParseOptions): ParsedFile {
   const warnings: string[] = [];
-  if (raw.length === 0) throw new UserError('文件里没有找到任何序列。');
-  if (raw.length > MAX_SEQUENCES) {
-    throw new UserError(`序列太多（${raw.length} 条）。目前最多支持 ${MAX_SEQUENCES} 条。`);
+  if (raw.seqs.length === 0) throw new UserError('文件里没有找到任何序列。');
+  if (raw.seqs.length > MAX_SEQUENCES) {
+    throw new UserError(`序列太多（${raw.seqs.length} 条）。目前最多支持 ${MAX_SEQUENCES} 条。`);
   }
 
-  // 清理序列字符
-  const cleaned: Seq[] = raw.map((s, i) => {
+  // 名字和空白
+  let cleaned: Seq[] = raw.seqs.map((s, i) => {
     let name = s.name.replace(/[\t\n]/g, ' ').replace(/\s+/g, ' ').trim();
     if (!name) {
       name = `未命名_${i + 1}`;
       warnings.push(`第 ${i + 1} 条序列没有名字，已命名为“${name}”。`);
     }
-    let seq = s.seq.replace(/[\s\d]/g, '').toUpperCase().replace(/\./g, '-');
-    if (seq.endsWith('*')) seq = seq.replace(/\*+$/, '');
-    return { name, seq };
+    return { name, seq: s.seq.replace(/[\s\d]/g, '') };
   });
+
+  // 文件声明的特殊符号
+  const gap = isSymbol(raw.gapChar) ? raw.gapChar : undefined;
+  const missing = isSymbol(raw.missingChar) ? raw.missingChar : undefined;
+  const match = isSymbol(raw.matchChar) && raw.matchChar !== gap && raw.matchChar !== missing ? raw.matchChar : undefined;
+  if (match) resolveMatchChar(cleaned, match);
+  if (gap && gap !== '-') for (const s of cleaned) s.seq = s.seq.split(gap).join('-');
+  if (missing && missing !== '?') for (const s of cleaned) s.seq = s.seq.split(missing).join('?');
+
+  // 没有声明含义的“.”：按惯例当作缺口，但提示用户
+  let dotSeqs = 0;
+  for (const s of cleaned) {
+    s.seq = s.seq.toUpperCase();
+    if (s.seq.includes('.')) {
+      dotSeqs++;
+      s.seq = s.seq.replace(/\./g, '-');
+    }
+    if (s.seq.endsWith('*')) s.seq = s.seq.replace(/\*+$/, '');
+  }
+  if (dotSeqs) {
+    warnings.push(
+      `有 ${dotSeqs} 条序列里的“.”已按缺口（-）处理。如果“.”表示“与第一条序列相同”，请在 NEXUS 文件的 FORMAT 中声明 MATCHCHAR=.，或在 MEGA 文件中声明 Identical=.，再重新导入。`,
+    );
+  }
 
   for (const s of cleaned) {
     if (s.seq.replace(/[-?]/g, '').length === 0) {
@@ -79,29 +187,40 @@ function finalize(format: ParsedFile['format'], raw: Seq[]): ParsedFile {
     }
   }
 
-  // 判断类型
-  let dnaCount = 0;
-  let total = 0;
-  for (const s of cleaned) {
-    for (const c of s.seq) {
-      if (c === '-' || c === '?') continue;
-      total++;
-      if (DNA_CHARS.has(c)) dnaCount++;
+  // 判断类型：用户指定 > 文件声明（内容相符时）> 自动判断
+  const comps = cleaned.map((s) => composition(s.seq));
+  const all = comps.reduce((a, c) => ({ total: a.total + c.total, acgtu: a.acgtu + c.acgtu, n: a.n + c.n, nonNuc: a.nonNuc + c.nonNuc }), { total: 0, acgtu: 0, n: 0, nonNuc: 0 });
+  const detected: SeqType = looksNucleotide(all) ? 'dna' : 'protein';
+  let type: SeqType;
+  if (opts.type) {
+    if (opts.type !== 'dna' && opts.type !== 'protein') throw new UserError('数据类型只能是 DNA 或蛋白质。');
+    type = opts.type;
+  } else if (raw.declaredType && raw.declaredType !== detected) {
+    const valid = raw.declaredType === 'dna' ? DNA_VALID : PROTEIN_VALID;
+    if (cleaned.every((s) => valid.test(raw.declaredType === 'dna' ? s.seq.replace(/U/g, 'T') : s.seq))) type = raw.declaredType;
+    else {
+      type = detected;
+      warnings.push(`文件声明的数据类型是${typeLabel(raw.declaredType)}，但内容不符，已按${typeLabel(detected)}读取。`);
     }
-  }
-  const type: SeqType = total > 0 && dnaCount / total >= 0.9 ? 'dna' : 'protein';
+  } else type = raw.declaredType ?? detected;
 
-  for (const s of cleaned) {
-    if (type === 'dna') s.seq = s.seq.replace(/U/g, 'T');
-    const ok = type === 'dna' ? DNA_VALID : PROTEIN_VALID;
-    if (!ok.test(s.seq)) {
-      const bad = [...s.seq].find((c) => !ok.test(c)) ?? '?';
-      const kind = type === 'dna' ? 'DNA' : '蛋白质';
-      throw new UserError(
-        `序列“${s.name}”里有不认识的字符“${bad}”（按${kind}序列判断）。请检查文件是否混入了其他内容。`,
-      );
+  // 混有不同类型的序列
+  const nucLike = cleaned.map((_, i) => comps[i].total >= 8 && looksNucleotide(comps[i]));
+  const protLike = cleaned.map((_, i) => comps[i].total >= 8 && comps[i].nonNuc > 0 && !looksNucleotide(comps[i]));
+  const dnaNames = cleaned.filter((_, i) => nucLike[i]).map((s) => s.name);
+  const protNames = cleaned.filter((_, i) => protLike[i]).map((s) => s.name);
+  if (dnaNames.length && protNames.length) {
+    if (type === 'dna' && !opts.type) {
+      const invalid = cleaned.filter((s, i) => protLike[i] && !DNA_VALID.test(s.seq.replace(/U/g, 'T'))).map((s) => s.name);
+      if (invalid.length) {
+        throw new UserError(`文件里混有不同类型的序列：${quoteList(invalid)}看起来是蛋白质，其余是 DNA。请删除这些序列，或把 DNA 和蛋白质分开导入。`);
+      }
     }
+    warnings.push(
+      `文件里可能混有 DNA 和蛋白质序列：${quoteList(dnaNames)}看起来是 DNA，${quoteList(protNames)}看起来是蛋白质。已全部按${typeLabel(type)}读取；请检查文件，必要时分开导入，或在序列页修改数据类型。`,
+    );
   }
+  cleaned = normalizeForType(cleaned, type);
 
   // 重名处理
   const seen = new Map<string, number>();
@@ -121,9 +240,6 @@ function finalize(format: ParsedFile['format'], raw: Seq[]): ParsedFile {
 
   const lengths = new Set(cleaned.map((s) => s.seq.length));
   const aligned = cleaned.length > 1 && lengths.size === 1;
-  if (format === 'PHYLIP' || format === 'NEXUS') {
-    // 这两种格式本身就是比对矩阵
-  }
   return { format, sequences: cleaned, type, aligned, warnings };
 }
 
@@ -166,9 +282,18 @@ function tokenize(line: string): string[] {
   return tokens;
 }
 
+/** 读取“键=值”形式的设置（NEXUS FORMAT、MEGA !Format），键统一为小写 */
+function keyValues(s: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const re = /([A-Za-z]+)\s*=\s*(?:'([^']*)'|"([^"]*)"|([^\s;]+))/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(s))) out.set(m[1].toLowerCase(), m[2] ?? m[3] ?? m[4] ?? '');
+  return out;
+}
+
 function parsePhylip(text: string): Seq[] {
   const lines = text.split('\n');
-  let idx = lines.findIndex((l) => l.trim() !== '');
+  const idx = lines.findIndex((l) => l.trim() !== '');
   const header = lines[idx].trim().split(/\s+/);
   const n = parseInt(header[0], 10);
   const m = parseInt(header[1], 10);
@@ -177,36 +302,63 @@ function parsePhylip(text: string): Seq[] {
   if (body.length < n) {
     throw new UserError(`PHYLIP 文件声明有 ${n} 条序列，但只找到 ${body.length} 行。`);
   }
+  const clean = (s: string) => s.replace(/\s/g, '');
+  // 严格格式：名字固定占前 10 个字符；宽松格式：名字到第一个空白为止
+  const head = (line: string, strict: boolean): Seq | null => {
+    if (strict) return { name: line.slice(0, 10).trim(), seq: clean(line.slice(10)) };
+    const t = line.trim();
+    const sp = t.search(/\s/);
+    return sp < 0 ? null : { name: t.slice(0, sp), seq: clean(t.slice(sp)) };
+  };
 
-  const attempt = (strict: boolean): Seq[] | null => {
+  // 交错格式：前 n 行带名字，之后各块依次续接
+  const interleaved = (strict: boolean): Seq[] | null => {
     const seqs: Seq[] = [];
     for (let i = 0; i < n; i++) {
-      const line = body[i];
-      if (strict) {
-        seqs.push({ name: line.slice(0, 10).trim(), seq: line.slice(10).replace(/\s/g, '') });
-      } else {
-        const t = line.trim();
-        const sp = t.search(/\s/);
-        if (sp < 0) return null;
-        seqs.push({ name: t.slice(0, sp), seq: t.slice(sp).replace(/\s/g, '') });
-      }
+      const h = head(body[i], strict);
+      if (!h) return null;
+      seqs.push(h);
     }
-    for (let i = n; i < body.length; i++) {
-      seqs[(i - n) % n].seq += body[i].replace(/\s/g, '');
-    }
+    for (let i = n; i < body.length; i++) seqs[(i - n) % n].seq += clean(body[i]);
     return seqs.every((s) => s.seq.length === m) ? seqs : null;
   };
-  const result = attempt(false) ?? attempt(true);
+  // 顺序格式：每条序列可以折成多行，用声明的位点数确定在哪里结束
+  const sequential = (strict: boolean): Seq[] | null => {
+    const seqs: Seq[] = [];
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      if (k >= body.length) return null;
+      const h = head(body[k++], strict);
+      if (!h) return null;
+      while (h.seq.length < m && k < body.length) h.seq += clean(body[k++]);
+      if (h.seq.length !== m) return null;
+      seqs.push(h);
+    }
+    return k === body.length ? seqs : null;
+  };
+
+  const candidates = [interleaved(false), sequential(false), interleaved(true), sequential(true)].filter((x): x is Seq[] => !!x);
+  const result = candidates.find((c) => new Set(c.map((s) => s.name)).size === c.length) ?? candidates[0];
   if (!result) {
-    throw new UserError(`PHYLIP 文件里序列长度和声明的 ${m} 个位点对不上，请检查文件。`);
+    throw new UserError(`PHYLIP 文件里序列长度和声明的 ${m} 个位点对不上（已按顺序和交错两种排列尝试），请检查文件。`);
   }
   return result;
 }
 
-function parseNexus(text: string): Seq[] {
+function nexusType(dt: string | undefined): SeqType | undefined {
+  const d = dt?.toLowerCase();
+  if (d === 'dna' || d === 'rna' || d === 'nucleotide') return 'dna';
+  if (d === 'protein') return 'protein';
+  return undefined;
+}
+
+function parseNexus(text: string): RawParse {
   const noComments = text.replace(/\[[^\]]*\]/g, '');
   const m = /\bmatrix\b([\s\S]*?);/i.exec(noComments);
   if (!m) throw new UserError('NEXUS 文件里没有找到 MATRIX 数据块。');
+  // MATRIX 之前最后一个 FORMAT 命令
+  const formats = [...noComments.slice(0, m.index).matchAll(/\bformat\b([^;]*);/gi)];
+  const fmt = keyValues(formats.at(-1)?.[1] ?? '');
   const order: string[] = [];
   const map = new Map<string, string>();
   for (const line of m[1].split('\n')) {
@@ -221,20 +373,32 @@ function parseNexus(text: string): Seq[] {
       map.set(name, map.get(name) + seq);
     }
   }
-  return order.map((name) => ({ name, seq: map.get(name)! }));
+  return {
+    seqs: order.map((name) => ({ name, seq: map.get(name)! })),
+    matchChar: fmt.get('matchchar'),
+    gapChar: fmt.get('gap'),
+    missingChar: fmt.get('missing'),
+    declaredType: nexusType(fmt.get('datatype')),
+  };
 }
 
-function parseMega(text: string): Seq[] {
+function parseMega(text: string): RawParse {
   const order: string[] = [];
   const map = new Map<string, string>();
-  let inCommand = false;
+  const commands: string[] = [];
+  let cmd: string | null = null;
   let current: string | null = null;
   const lines = text.split('\n');
-  for (let i = 1; i < lines.length; i++) {
+  const start = lines.findIndex((l) => l.trim() !== '') + 1; // 跳过 #mega
+  for (let i = start; i < lines.length; i++) {
     let line = lines[i].trim();
     if (!line) continue;
-    if (inCommand || line.startsWith('!')) {
-      inCommand = !line.includes(';');
+    if (cmd !== null || line.startsWith('!')) {
+      cmd = (cmd === null ? '' : cmd + ' ') + line;
+      if (line.includes(';')) {
+        commands.push(cmd);
+        cmd = null;
+      }
       continue;
     }
     if (line.startsWith('#')) {
@@ -252,7 +416,21 @@ function parseMega(text: string): Seq[] {
       map.set(current, map.get(current) + line.replace(/\s/g, ''));
     }
   }
-  return order.map((name) => ({ name, seq: map.get(name)! }));
+  const fmt = keyValues(commands.find((c) => /^!\s*format\b/i.test(c)) ?? '');
+  const dt = fmt.get('datatype')?.toLowerCase();
+  if (dt === 'distance') throw new UserError('这是 MEGA 距离矩阵文件，不是序列文件。请导入序列（FASTA、PHYLIP、NEXUS 或 MEGA 序列文件）。');
+  const gapChar = fmt.get('indel') ?? fmt.get('gap');
+  const missingChar = fmt.get('missing');
+  // MEGA 惯例用“.”表示与第一条序列相同；声明了 Identical/MatchChar 时以声明为准
+  let matchChar = fmt.get('identical') ?? fmt.get('matchchar');
+  if (matchChar === undefined && gapChar !== '.' && missingChar !== '.') matchChar = '.';
+  return {
+    seqs: order.map((name) => ({ name, seq: map.get(name)! })),
+    matchChar,
+    gapChar,
+    missingChar,
+    declaredType: dt === 'nucleotide' || dt === 'dna' || dt === 'rna' ? 'dna' : dt === 'protein' ? 'protein' : undefined,
+  };
 }
 
 export function toFasta(seqs: Seq[], width = 70): string {
