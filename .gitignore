@@ -7,3 +7,4 @@ data/
 target/
 build/
 src-tauri/target/
+.claude/
