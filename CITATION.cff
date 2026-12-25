@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use Phylo Studio in your work, please cite it as below, together with MAFFT, IQ-TREE and trimAl if you used them."
+title: "Phylo Studio: open-source desktop app for phylogenetic trees with an MCP server"
+type: software
+authors:
+  - alias: will21133
+repository-code: "https://github.com/will21133/phylo-studio"
+url: "https://github.com/will21133/phylo-studio"
+license: GPL-3.0-or-later
+version: 0.1.0
+date-released: 2026-12-25
+keywords:
+  - phylogenetics
+  - phylogenetic tree
+  - sequence alignment
+  - IQ-TREE
+  - MAFFT
+  - Model Context Protocol
