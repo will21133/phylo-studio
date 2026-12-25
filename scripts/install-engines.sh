@@ -37,6 +37,9 @@ tar xzf "$WORK/mafft.tgz" -C "$WORK"
 ( cd "$WORK/mafft-$MAFFT_VERSION-without-extensions/core" && make PREFIX="$WORK/mafft-inst" -j4 && make PREFIX="$WORK/mafft-inst" install ) >"$WORK/mafft-build.log" 2>&1 || { tail -20 "$WORK/mafft-build.log"; echo "MAFFT 编译失败，请检查是否安装了 make 和 C 编译器（macOS：xcode-select --install）。"; exit 1; }
 rm -rf "$ENG/mafft"; mkdir -p "$ENG/mafft"
 cp -R "$WORK/mafft-inst/bin" "$WORK/mafft-inst/libexec" "$ENG/mafft/"
+# MAFFT 安装时建的这两个链接指向临时目录，改成相对路径，否则临时目录删除后链接失效、打包失败
+for n in mafft-distance mafft-profile; do ln -sf "../libexec/mafft/$n" "$ENG/mafft/bin/$n"; done
+if [ -n "$(find -L "$ENG/mafft" -type l)" ]; then echo "MAFFT 中有失效的链接："; find -L "$ENG/mafft" -type l; exit 1; fi
 MAFFT_BINARIES="$ENG/mafft/libexec/mafft" "$ENG/mafft/bin/mafft" --version 2>&1 | head -1
 echo "→ 下载 trimAl $TRIMAL_VERSION ($tr)"
 curl -fsSL -o "$WORK/trimal.zip" "https://github.com/inab/trimal/releases/download/v$TRIMAL_VERSION/$tr.zip"
