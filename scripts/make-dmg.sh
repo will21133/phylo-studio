@@ -9,6 +9,10 @@ OUT="$ROOT/src-tauri/target/release/bundle/dmg/Phylo-Studio_${VERSION}_$(uname -
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 cp -R "$APP" "$STAGE/"
+# Seal the whole app with an ad hoc signature. Without it macOS calls a downloaded app "damaged" and offers no way to open it.
+SEALED="$STAGE/$(basename "$APP")"
+codesign --force --sign - "$SEALED"
+codesign --verify --deep --strict "$SEALED"
 ln -s /Applications "$STAGE/Applications"
 mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"

@@ -7,8 +7,8 @@ authors:
 repository-code: "https://github.com/will21133/phylo-studio"
 url: "https://github.com/will21133/phylo-studio"
 license: GPL-3.0-or-later
-version: 0.1.0
-date-released: 2026-12-25
+version: 0.1.1
+date-released: 2026-12-27
 keywords:
   - phylogenetics
   - phylogenetic tree
